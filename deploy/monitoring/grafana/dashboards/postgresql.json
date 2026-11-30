@@ -29,7 +29,7 @@
     {
       "id": 1,
       "type": "timeseries",
-      "title": "연결 수",
+      "title": "Connections",
       "description": "DB에 연결된 세션 수와 최대 연결 수입니다.",
       "gridPos": {
         "x": 0,
@@ -79,7 +79,7 @@
     {
       "id": 2,
       "type": "timeseries",
-      "title": "초당 트랜잭션 (TPS)",
+      "title": "Transactions per Second (TPS)",
       "description": "초당 커밋·롤백 수입니다. 롤백이 늘면 충돌이나 오류가 늘어난 것입니다.",
       "gridPos": {
         "x": 8,
@@ -129,7 +129,7 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "락·데드락",
+      "title": "Locks / Deadlocks",
       "description": "현재 잡힌 락 수(종류별)와 최근 5분 데드락 수입니다. 예약 행 잠금 경합을 볼 때 씁니다.",
       "gridPos": {
         "x": 16,
@@ -179,7 +179,7 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "캐시 적중률",
+      "title": "Cache Hit Ratio",
       "description": "메모리(shared buffers)에서 바로 읽은 비율입니다. 떨어지면 디스크 읽기가 늘어 쿼리가 느려집니다.",
       "gridPos": {
         "x": 0,
@@ -223,7 +223,7 @@
     {
       "id": 5,
       "type": "timeseries",
-      "title": "행 처리량",
+      "title": "Row Operations",
       "description": "초당 조회·삽입·수정된 행 수입니다. 부하 테스트 때 어떤 작업이 DB에 몰리는지 봅니다.",
       "gridPos": {
         "x": 12,
