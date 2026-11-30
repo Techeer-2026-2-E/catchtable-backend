@@ -21,7 +21,7 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 7,
+        "w": 8,
         "h": 7
       },
       "datasource": {
@@ -51,9 +51,9 @@
       "title": "API 응답시간 p95",
       "description": "SSE 구독을 제외한 완료 요청의 95%가 이 시간 이내에 끝났습니다. 히스토그램에서 추정하며 요청이 없으면 값이 없습니다.",
       "gridPos": {
-        "x": 7,
+        "x": 8,
         "y": 0,
-        "w": 7,
+        "w": 8,
         "h": 7
       },
       "datasource": {
@@ -83,9 +83,9 @@
       "title": "API 서버 오류율",
       "description": "완료된 API 요청 중 HTTP 5xx 비율입니다. 요청이 없으면 값을 표시하지 않습니다.",
       "gridPos": {
-        "x": 14,
+        "x": 16,
         "y": 0,
-        "w": 7,
+        "w": 8,
         "h": 7
       },
       "datasource": {
@@ -105,51 +105,6 @@
         "defaults": {
           "unit": "percent",
           "min": 0
-        },
-        "overrides": []
-      }
-    },
-    {
-      "id": 10,
-      "type": "stat",
-      "title": "지표 수집 결과",
-      "description": "Prometheus가 백엔드 지표를 마지막으로 읽은 결과입니다. 백엔드 API와 DB의 동작 상태는 별도로 확인합니다.",
-      "gridPos": {
-        "x": 21,
-        "y": 0,
-        "w": 3,
-        "h": 7
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "catchtable-prometheus"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "min(up{job=\"catchtable-backend\"})",
-          "legendFormat": "지표 수집 결과",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "min": 0,
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "0": {
-                  "text": "실패"
-                },
-                "1": {
-                  "text": "성공"
-                }
-              }
-            }
-          ]
         },
         "overrides": []
       }
