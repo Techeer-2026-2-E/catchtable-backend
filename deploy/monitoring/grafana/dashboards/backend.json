@@ -112,8 +112,8 @@
     {
       "id": 10,
       "type": "stat",
-      "title": "수집 상태",
-      "description": "1이면 최근 수집에 성공했습니다. 앱과 DB의 기능 상태는 별도 health 응답에서 확인합니다.",
+      "title": "지표 수집 결과",
+      "description": "Prometheus가 백엔드 지표를 마지막으로 읽은 결과입니다. 백엔드 API와 DB의 동작 상태는 별도로 확인합니다.",
       "gridPos": {
         "x": 21,
         "y": 0,
@@ -128,7 +128,7 @@
         {
           "refId": "A",
           "expr": "min(up{job=\"catchtable-backend\"})",
-          "legendFormat": "백엔드 지표 수집 상태",
+          "legendFormat": "지표 수집 결과",
           "instant": true,
           "range": false
         }
@@ -136,7 +136,20 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
-          "min": 0
+          "min": 0,
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "실패"
+                },
+                "1": {
+                  "text": "성공"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       }
@@ -208,7 +221,7 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "GC 정지 시간 · 최근 5분",
+      "title": "최근 5분 GC 정지 시간",
       "description": "5분 동안 GC가 애플리케이션 실행을 멈춘 시간의 추정 합계입니다. 첫 GC가 발생하기 전에는 값이 없을 수 있습니다.",
       "gridPos": {
         "x": 12,
@@ -224,7 +237,7 @@
         {
           "refId": "A",
           "expr": "sum(increase(jvm_gc_pause_seconds_sum{job=\"catchtable-backend\"}[5m]))",
-          "legendFormat": "GC 정지 시간 · 최근 5분",
+          "legendFormat": "최근 5분 GC 정지 시간",
           "instant": false,
           "range": true
         }
