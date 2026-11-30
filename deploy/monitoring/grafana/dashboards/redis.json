@@ -29,7 +29,7 @@
     {
       "id": 1,
       "type": "timeseries",
-      "title": "메모리 사용량",
+      "title": "Memory Usage",
       "description": "Redis 메모리 사용량과 설정된 최대치(maxmemory)입니다. 최대치에 닿으면 캐시 키가 지워집니다.",
       "gridPos": {
         "x": 0,
@@ -79,7 +79,7 @@
     {
       "id": 2,
       "type": "timeseries",
-      "title": "적중률",
+      "title": "Hit Ratio",
       "description": "키 조회 중 값이 있었던 비율입니다.",
       "gridPos": {
         "x": 8,
@@ -123,7 +123,7 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "연결된 클라이언트 수",
+      "title": "Connected Clients",
       "description": "Redis에 연결된 클라이언트 수입니다.",
       "gridPos": {
         "x": 16,
@@ -166,7 +166,7 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "초당 명령 수",
+      "title": "Commands per Second",
       "description": "Redis가 초당 처리한 명령 수입니다.",
       "gridPos": {
         "x": 0,
@@ -209,7 +209,7 @@
     {
       "id": 5,
       "type": "timeseries",
-      "title": "1분당 지워진 키 수",
+      "title": "Evicted Keys per Minute",
       "description": "메모리가 차서 지워진 키 수입니다. 늘면 캐시 적중률이 떨어집니다.",
       "gridPos": {
         "x": 12,

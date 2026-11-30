@@ -29,7 +29,7 @@
     {
       "id": 1,
       "type": "timeseries",
-      "title": "CPU 사용률",
+      "title": "CPU Usage",
       "description": "전체 코어 기준 CPU 사용 비율입니다.",
       "gridPos": {
         "x": 0,
@@ -73,7 +73,7 @@
     {
       "id": 2,
       "type": "timeseries",
-      "title": "메모리 사용률",
+      "title": "Memory Usage",
       "description": "전체 메모리 중 바로 쓸 수 없는 비율입니다(available 기준).",
       "gridPos": {
         "x": 8,
@@ -117,7 +117,7 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "swap 사용량",
+      "title": "Swap Usage",
       "description": "사용 중인 swap 크기입니다. swap이 쓰이기 시작하면 앱과 DB가 느려집니다.",
       "gridPos": {
         "x": 16,
@@ -160,7 +160,7 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "디스크 남은 용량",
+      "title": "Disk Space Available",
       "description": "디스크별 남은 공간 비율입니다. 로그와 DB 파일이 늘면 줄어듭니다.",
       "gridPos": {
         "x": 0,
@@ -204,7 +204,7 @@
     {
       "id": 5,
       "type": "timeseries",
-      "title": "디스크 IO",
+      "title": "Disk I/O",
       "description": "디스크에서 초당 읽고 쓴 양입니다.",
       "gridPos": {
         "x": 8,
@@ -254,7 +254,7 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "네트워크 송수신",
+      "title": "Network Traffic",
       "description": "서버 네트워크 장치의 초당 수신·송신량입니다(컨테이너 내부 장치 제외).",
       "gridPos": {
         "x": 16,

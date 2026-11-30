@@ -42,7 +42,7 @@
     {
       "id": 2,
       "type": "timeseries",
-      "title": "API 요청량",
+      "title": "API Request Rate",
       "description": "SSE 구독을 제외한 API의 초당 완료 요청 수입니다.",
       "gridPos": {
         "x": 0,
@@ -85,7 +85,7 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "API 응답시간 p95·p99",
+      "title": "API Latency p95/p99",
       "description": "완료 요청의 95%·99%가 이 시간 안에 끝났습니다. 요청이 없으면 값이 없습니다.",
       "gridPos": {
         "x": 8,
@@ -135,7 +135,7 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "API 서버 오류율 (5xx)",
+      "title": "API Server Error Rate (5xx)",
       "description": "완료된 API 요청 중 HTTP 5xx 비율입니다.",
       "gridPos": {
         "x": 16,
@@ -178,7 +178,7 @@
     {
       "id": 5,
       "type": "timeseries",
-      "title": "API 클라이언트 오류율 (4xx·409)",
+      "title": "API Client Error Rate (4xx/409)",
       "description": "완료된 API 요청 중 4xx 전체와 409(예약 시간 충돌 등) 비율입니다. 부하 테스트 실패 원인을 구분할 때 봅니다.",
       "gridPos": {
         "x": 0,
@@ -228,7 +228,7 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "API별 응답시간 p99 (상위 5개)",
+      "title": "Top 5 API Latency p99",
       "description": "API별 p99가 가장 긴 5개입니다. 시점마다 상위 5개가 바뀌면 선이 더 보일 수 있습니다.",
       "gridPos": {
         "x": 8,
@@ -271,7 +271,7 @@
     {
       "id": 7,
       "type": "timeseries",
-      "title": "API별 요청량 (상위 5개)",
+      "title": "Top 5 API Request Rate",
       "description": "초당 요청이 가장 많은 API 5개입니다.",
       "gridPos": {
         "x": 16,
@@ -314,7 +314,7 @@
     {
       "id": 8,
       "type": "table",
-      "title": "API별 요약",
+      "title": "API Summary",
       "description": "선택한 시간 범위 전체에서 API별 요청량·응답시간·오류율입니다. 열 제목을 누르면 정렬하고, 열 이름 옆 필터로 API를 찾을 수 있습니다. p95·p99는 요청이 적으면 정확도가 떨어집니다.",
       "gridPos": {
         "x": 0,
@@ -502,7 +502,7 @@
     {
       "id": 9,
       "type": "row",
-      "title": "예약 가능 조회 캐시 (AVAILABILITY_CACHE_ENABLED=true일 때만 값이 있음)",
+      "title": "Availability Cache (AVAILABILITY_CACHE_ENABLED=true only)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -515,7 +515,7 @@
     {
       "id": 10,
       "type": "timeseries",
-      "title": "캐시 적중률",
+      "title": "Cache Hit Ratio",
       "description": "캐시에서 바로 응답한 비율입니다. 낮으면 요청마다 DB에서 다시 계산합니다.",
       "gridPos": {
         "x": 0,
@@ -559,7 +559,7 @@
     {
       "id": 11,
       "type": "timeseries",
-      "title": "캐시 우회·혼잡",
+      "title": "Cache Bypass / Busy",
       "description": "캐시를 쓰지 않고 DB로 바로 간 횟수(bypass)와 계산 자리가 차서 기다린 횟수(busy)입니다.",
       "gridPos": {
         "x": 12,
@@ -609,7 +609,7 @@
     {
       "id": 12,
       "type": "row",
-      "title": "웨이팅 접수",
+      "title": "Waiting Intake",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -622,7 +622,7 @@
     {
       "id": 13,
       "type": "timeseries",
-      "title": "접수 대기 건수",
+      "title": "Pending Intake Requests",
       "description": "DB에 모아 저장하기 전 메모리에서 기다리는 접수 건수입니다. 계속 늘면 배치 저장이 밀리는 것입니다.",
       "gridPos": {
         "x": 0,
@@ -665,7 +665,7 @@
     {
       "id": 14,
       "type": "timeseries",
-      "title": "배치 한 번당 저장 건수",
+      "title": "Requests per Batch",
       "description": "배치 저장 한 번에 묶인 평균·최대 접수 건수입니다.",
       "gridPos": {
         "x": 8,
@@ -715,7 +715,7 @@
     {
       "id": 15,
       "type": "timeseries",
-      "title": "대체 경로 처리",
+      "title": "Fallback Dispatch",
       "description": "Redis 문제 등으로 기본 경로 대신 대체 경로를 탄 초당 횟수입니다.",
       "gridPos": {
         "x": 16,
@@ -765,7 +765,7 @@
     {
       "id": 16,
       "type": "row",
-      "title": "결제 PG",
+      "title": "Payment PG",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -778,7 +778,7 @@
     {
       "id": 17,
       "type": "timeseries",
-      "title": "PG 동시 호출 수",
+      "title": "PG Active Calls",
       "description": "지금 PG(토스)에 보내고 응답을 기다리는 호출 수입니다.",
       "gridPos": {
         "x": 0,
@@ -821,7 +821,7 @@
     {
       "id": 18,
       "type": "timeseries",
-      "title": "PG 거절·시간 초과",
+      "title": "PG Rejected / Deadline Exceeded",
       "description": "동시 처리 한도에 걸려 거절된 초당 횟수와 응답 시간 제한을 넘은 초당 횟수입니다.",
       "gridPos": {
         "x": 8,
@@ -871,7 +871,7 @@
     {
       "id": 19,
       "type": "timeseries",
-      "title": "PG 응답시간 p95·p99",
+      "title": "PG Latency p95/p99",
       "description": "PG 호출의 95%·99%가 이 시간 안에 끝났습니다. 호출 종류(operation)별로 나눕니다.",
       "gridPos": {
         "x": 16,
