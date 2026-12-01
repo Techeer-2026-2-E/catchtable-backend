@@ -24,9 +24,12 @@ public record OwnerWaitingResponse(
         OffsetDateTime calledAt,
         OffsetDateTime callExpiresAt,
         OffsetDateTime respondedAt,
-        ArrivalIntent arrivalIntent
+        ArrivalIntent arrivalIntent,
+        // 호출 알림(알림톡·대체 문자) 최종 실패. 이때만 점주 연락용 전화번호를 준다.
+        boolean callNoticeFailed,
+        String customerPhone
 ) {
-    public static OwnerWaitingResponse from(Waiting waiting, List<StoreTable> tables) {
+    public static OwnerWaitingResponse from(Waiting waiting, List<StoreTable> tables, boolean callNoticeFailed) {
         return new OwnerWaitingResponse(
                 waiting.getId(), waiting.getStore().getId(), waiting.getStore().getName(),
                 waiting.getWaitNumber(), waiting.getPartyCount(), waiting.getStatus(),
@@ -37,6 +40,7 @@ public record OwnerWaitingResponse(
                         .map(StoreTableResponse::from)
                         .toList(),
                 waiting.getCalledAt(), waiting.getCallExpiresAt(),
-                waiting.getRespondedAt(), waiting.getArrivalIntent());
+                waiting.getRespondedAt(), waiting.getArrivalIntent(),
+                callNoticeFailed, callNoticeFailed ? waiting.getMember().getPhone() : null);
     }
 }
