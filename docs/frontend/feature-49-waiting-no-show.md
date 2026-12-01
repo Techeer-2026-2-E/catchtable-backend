@@ -37,3 +37,19 @@
 503 뒤에는 `GET /api/owner/stores/{storeId}/waitings`로 현재 상태를 조회하고, 웨이팅이 아직 CALLED·CONFIRMED로 남아 있고 종료가 여전히 필요할 때만 재시도한다. 응답을 받지 못했을 때도 먼저 이 목록을 조회한다. 이 목록은 당일의 WAITING·CALLED·CONFIRMED만 반환하며, 종료된 웨이팅의 결과를 조회하는 점주 GET은 없다. 웨이팅이 목록에 없으면 종료 결과는 **같은 `reason`·`detail`로** `POST /api/owner/waitings/{waitingId}/no-show`를 다시 보내 받는 200 응답으로 확인한다. 이미 같은 사유로 종료돼 있으면 no-op이다. `reason`·`detail`이 다르면 사유 정정으로 처리되고, 취소·착석처럼 다른 방식으로 끝난 웨이팅은 `409 WAITING_NOT_TERMINABLE`이다. 기존 200의 종료 DTO, 같은 종료의 no-op 재요청, 종료 후 사유 정정 의미는 유지한다. no-op이나 사유만 정정하는 경로에는 새 SSE를 만들지 않으므로 신규 SSE 수용을 요구하지 않는다.
 
 업무 commit 후 고객 `WAITING_EXPIRED`·점주 `WAITING_CHANGED`·남은 고객 순번 SSE는 비동기로 전달되어 HTTP보다 늦을 수 있다. 전송 실패가 이미 commit한 종료를 rollback하지 않으며 성공 응답은 고객 수신 증거가 아니다. SSE 수신·재연결 뒤에는 현재 상태를 재조회한다. [현행 전달·용량·UNKNOWN 계약](../waiting-sse-durability.md)을 따른다.
+
+## 미호출 자동 정리와 종료 사유 표시 — 2026-12-01
+
+[#321](https://github.com/Techeer-2026-2-E/catchtable-backend/issues/321). 한 번도 호출되지 않은 `WAITING`은 매일 06:00(Asia/Seoul)에 접수일(`waitingDate`)이 지난 것만 `NO_SHOW`로 끝난다. 종료 사유는 새 값 `UNATTENDED_EXPIRED`이고 고객·점주 SSE와 순번 변경 이벤트는 보내지 않는다. 오늘 접수 건과 `CALLED`·`CONFIRMED`는 건드리지 않는다.
+
+상태만 보면 점주가 처리한 노쇼, 호출 미응답, 호출 기한 만료와 같은 `NO_SHOW`라서 고객 화면이 "순번 만료"나 "노쇼"로 보일 수 있다. 사유로 구분할 수 있게 고객 응답 두 곳에 `endReason`을 추가했다. 기존 필드는 그대로이고 진행 중인 웨이팅과 예약 항목에서는 `null`이다.
+
+| API | 추가 필드 | 값 |
+| --- | --- | --- |
+| `GET /api/user/waitings/{waitingId}` (`WaitingPositionResponse`) | `endReason` | `OWNER_CANCELED`, `CUSTOMER_CANCELED`, `NO_RESPONSE`, `NO_SHOW`, `AUTO_EXPIRED`, `UNATTENDED_EXPIRED`, `LEGACY_EXPIRED` 또는 `null` |
+| `GET /api/user/reservations` 이용 내역 (`HistoryItemResponse`) | `endReason` | 웨이팅 항목은 위와 같고, 예약 항목은 항상 `null` |
+
+- `status: "NO_SHOW"` + `endReason: "UNATTENDED_EXPIRED"`는 "자동 종료"처럼 호출되지 않았음을 알 수 있는 문구로 보여 준다. 노쇼나 응답 기한 만료 문구를 쓰지 않는다.
+- 접수일이 지난 `WAITING`은 06:00 뒤에 이용 내역의 진행 중(`ACTIVE`)에서 종료(`ENDED`)로 옮겨지고, 고객·대기표 취소는 다른 종료 건처럼 409(대기표는 `cancelOutcome: "REJECTED"`)가 된다.
+- 점주의 미응답·노쇼 처리(`POST /api/owner/waitings/{waitingId}/no-show`)로 이 건의 사유를 바꿀 수 없다. 호출된 적이 없으므로 `409 WAITING_NOT_TERMINABLE`이다.
+- 프런트 화면 반영은 확인하지 않았다. 프런트 담당 확인이 필요하다.
