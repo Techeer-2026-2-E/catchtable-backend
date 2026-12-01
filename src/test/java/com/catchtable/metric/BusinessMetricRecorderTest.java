@@ -36,7 +36,7 @@ class BusinessMetricRecorderTest {
     private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
 
     private BusinessMetricRecorder recorder(int capacity) {
-        return new BusinessMetricRecorder(jdbc, clock, metrics, capacity, false);
+        return new BusinessMetricRecorder(jdbc, clock, metrics, capacity, 100, false);
     }
 
     private double dropped() {
@@ -97,6 +97,19 @@ class BusinessMetricRecorderTest {
         assertThatCode(() -> recorder.recordSearch("청담", false, 0)).doesNotThrowAnyException();
 
         verify(jdbc, times(2)).batchUpdate(anyString(), anyList());
+    }
+
+    @Test
+    @DisplayName("기억하는 고객 수가 상한에 닿으면 비워서 메모리가 커지지 않는다. 다시 넣은 기록은 ON CONFLICT가 막는다")
+    void rememberedMembersAreBounded() {
+        var recorder = new BusinessMetricRecorder(jdbc, clock, metrics, 10, 2, false);
+        recorder.recordVisit(1L);
+        recorder.recordVisit(2L);
+        recorder.recordVisit(3L);
+        recorder.recordVisit(1L);
+        recorder.writeQueued();
+
+        verify(jdbc).batchUpdate(anyString(), argThat((List<Object[]> rows) -> rows.size() == 4));
     }
 
     @Test

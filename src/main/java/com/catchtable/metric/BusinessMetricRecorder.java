@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 public class BusinessMetricRecorder {
 
     static final int QUEUE_CAPACITY = 10_000;
+    static final int MAX_REMEMBERED_MEMBERS = 100_000;
     private static final int BATCH_SIZE = 500;
     private static final String INSERT_VISIT = """
             INSERT INTO member_daily_visit (member_id, visit_date, first_seen_at)
@@ -41,18 +42,22 @@ public class BusinessMetricRecorder {
     private final BlockingQueue<Visit> visits;
     private final Thread writer;
 
-    // shortcut: 서버마다 회원 수만큼 커진다. 회원이 수십만을 넘으면 크기 제한 캐시로 바꾼다
+    // 그날 큐에 넣은 고객. 날짜가 바뀌거나 상한을 넘으면 비운다.
+    // 헤더에는 아무 숫자나 올 수 있어서 상한이 없으면 메모리가 계속 커진다. 비워도 중복은 ON CONFLICT가 막는다
     private final Map<Long, LocalDate> recordedDates = new ConcurrentHashMap<>();
+    private final int maxRemembered;
+    private volatile LocalDate rememberedDay;
 
     @Autowired
     public BusinessMetricRecorder(JdbcTemplate jdbcTemplate, Clock clock, MeterRegistry metrics) {
-        this(jdbcTemplate, clock, metrics, QUEUE_CAPACITY, true);
+        this(jdbcTemplate, clock, metrics, QUEUE_CAPACITY, MAX_REMEMBERED_MEMBERS, true);
     }
 
     // 테스트는 쓰기 스레드 없이 큐를 채우고 writeQueued()로 직접 비운다
     BusinessMetricRecorder(JdbcTemplate jdbcTemplate, Clock clock, MeterRegistry metrics, int capacity,
-                           boolean startWriter) {
+                           int maxRemembered, boolean startWriter) {
         this.jdbcTemplate = jdbcTemplate;
+        this.maxRemembered = maxRemembered;
         this.clock = clock;
         this.droppedVisits = metrics.counter("business.metric.visits.dropped");
         this.visits = new ArrayBlockingQueue<>(capacity);
@@ -64,6 +69,10 @@ public class BusinessMetricRecorder {
     // 요청 스레드는 큐에 넣기만 하고 바로 돌아간다. 개점처럼 첫 요청이 몰려도 DB 연결을 쓰지 않는다
     public void recordVisit(long memberId) {
         LocalDate today = LocalDate.now(clock);
+        if (!today.equals(rememberedDay) || recordedDates.size() >= maxRemembered) {
+            recordedDates.clear();
+            rememberedDay = today;
+        }
         if (today.equals(recordedDates.put(memberId, today))) {
             return;
         }
