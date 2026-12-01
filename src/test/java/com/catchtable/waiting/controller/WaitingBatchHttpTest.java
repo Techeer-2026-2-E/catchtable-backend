@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -84,6 +85,11 @@ class WaitingBatchHttpTest {
             var second=workers.submit(() -> {start.await(5,TimeUnit.SECONDS); return apply(b,"second");});
             return List.of(first.get(10,TimeUnit.SECONDS),second.get(10,TimeUnit.SECONDS));
         }
+    }
+
+    private static void await(java.util.function.BooleanSupplier condition) throws InterruptedException {
+        for (int i=0;i<150 && !condition.getAsBoolean();i++) Thread.sleep(20);
+        assertThat(condition.getAsBoolean()).isTrue();
     }
 
     private WaitingBatchItem item(long m, String key, int party) {
@@ -153,28 +159,43 @@ class WaitingBatchHttpTest {
                 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.member_id=%d)
                 EXECUTE FUNCTION batch_test_fail_commit()
                 """.formatted(a));
-            var start=new CyclicBarrier(2);
-            try (var threads=Executors.newFixedThreadPool(2)) {
+            try (var threads=Executors.newFixedThreadPool(3)) {
                 jdbc.execute((ConnectionCallback<Void>) holder -> {
                     try (var s=holder.createStatement()) {
                         s.execute("SELECT pg_advisory_lock(9837,1)");
-                        var first=threads.submit(() -> {start.await(); return apply(a,"first");});
-                        var second=threads.submit(() -> {start.await(); return apply(b,"second");});
+                        Future<Integer> first, second;
                         try {
-                            boolean blocked=false;
-                            for (int i=0;i<150 && !blocked;i++) {
-                                blocked=Boolean.TRUE.equals(jdbc.queryForObject("""
-                                    SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory'
-                                        AND classid=9837 AND objid=1 AND NOT granted)
-                                    """,Boolean.class));
-                                if (!blocked) Thread.sleep(20);
-                            }
-                            assertThat(blocked).isTrue();
+                            // A lane collects for only 2 ms below four requests, so a late second request
+                            // would commit alone. Stall a lone write on the store row and queue both behind it.
+                            holder.setAutoCommit(false);
+                            s.execute("SELECT id FROM store WHERE id="+store+" FOR UPDATE");
+                            var pid=s.executeQuery("SELECT pg_backend_pid()");
+                            pid.next();
+                            int holderPid=pid.getInt(1);
+                            var blocker=threads.submit(() -> apply(-1,"blocker"));
+                            await(() -> jdbc.queryForObject("""
+                                SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                                    WHERE ?=ANY(pg_blocking_pids(pid)))
+                                """,Boolean.class,holderPid));
+                            first=threads.submit(() -> apply(a,"first"));
+                            second=threads.submit(() -> apply(b,"second"));
+                            await(() -> meters.get("waiting.intake.batch.pending").gauge().value()==3);
+                            holder.commit();
+                            holder.setAutoCommit(true);
+                            assertThat(blocker.get(8,TimeUnit.SECONDS)).isEqualTo(404);
+                            await(() -> jdbc.queryForObject("""
+                                SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory'
+                                    AND classid=9837 AND objid=1 AND NOT granted)
+                                """,Boolean.class));
                             assertThat(first.isDone()).isFalse();
                             assertThat(second.isDone()).isFalse();
                             assertThat(jdbc.queryForObject("SELECT count(*) FROM waiting_receipt WHERE store_id=?",
                                     Integer.class,store)).isZero();
                         } finally {
+                            if (!holder.getAutoCommit()) {
+                                holder.rollback();
+                                holder.setAutoCommit(true);
+                            }
                             s.execute("SELECT pg_advisory_unlock(9837,1)");
                         }
                         assertThat(first.get(8,TimeUnit.SECONDS)).isBetween(500,599);
