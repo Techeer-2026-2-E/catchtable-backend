@@ -1,0 +1,10 @@
+run,mode,clients_or_workers,n,p50_ms,p95_ms,p99_ms,wall_s,per_s,other_wait_n,other_read_n,other_errors,fifo_reversals,duplicate_numbers
+1795312500150741000-ledger-admit1,direct_pg_intake,1,10000,0.129,0.165,0.199,1.393,7179.0,4,13,0,,
+1795312517485922000-ledger-admit4,direct_pg_intake,4,10000,0.459,0.915,1.231,1.4426,6931.9,4,14,0,,
+1795312535586902000-ledger-admit4,direct_pg_intake,4,10000,0.48,0.93,1.22,1.4473,6909.6,4,14,0,,
+1795312552107362000-ledger-admit1,direct_pg_intake,1,10000,0.133,0.164,0.19,1.42,7042.3,4,14,0,,
+1795312568406654000-ledger-admit1,direct_pg_intake,1,10000,0.131,0.165,0.198,1.4136,7074.0,4,13,0,,
+1795312584547720000-ledger-admit4,direct_pg_intake,4,10000,0.494,0.907,1.212,1.4223,7030.8,4,14,0,,
+1795312600879593000-ledger-replay,ordered_http_replay,1,300,8.48,11.51,25.938,2.867,104.6,,,,0,0
+1795312615103523000-ledger-replay,ordered_http_replay,1,300,8.687,11.08,13.106,2.843,105.5,,,,0,0
+1795312629028223000-ledger-replay,ordered_http_replay,1,300,8.569,11.613,14.513,2.881,104.1,,,,0,0
