@@ -1,5 +1,6 @@
 package com.catchtable.global.exception;
 
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -13,10 +14,13 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import org.springframework.web.bind.MissingRequestHeaderException;
+
+import java.io.IOException;
 
 @Slf4j
 @RestControllerAdvice
@@ -89,6 +93,18 @@ public class GlobalExceptionHandler {
     }
 
     // 예상 못 한 예외 → 500, 로그만 남기고 내부 메시지는 숨김
+    // SSE 응답 중 클라이언트가 떠난 경우(페이지 이동·결제창 전환): 쓸 응답이 없으므로 본문 없이 끝낸다
+    @ExceptionHandler(IOException.class)
+    public ResponseEntity<ErrorResponse> handleIo(IOException e, HttpServletResponse response) {
+        String contentType = response.getContentType();
+        if (e instanceof AsyncRequestNotUsableException
+                || (contentType != null && contentType.startsWith("text/event-stream"))) {
+            log.debug("클라이언트 연결이 끊겨 응답을 쓰지 않습니다: {}", e.getMessage());
+            return null;
+        }
+        return handleUnexpected(e);
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleUnexpected(Exception e) {
         log.error("처리하지 못한 예외가 발생했습니다.", e);
