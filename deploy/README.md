@@ -89,6 +89,20 @@ Redis 연결 장애 시 health는 HTTP 200과 `DEGRADED`를 반환한다. Redis 
 
 [대시보드 JSON](monitoring/grafana/dashboards/backend.json)과 [데이터 소스](monitoring/grafana/provisioning/datasources/prometheus.yml)는 시작 시 자동으로 등록된다. API 그래프는 SSE 구독을 제외한 완료 요청을 집계한다. API를 몇 번 호출한 후 15초 간격으로 두 번 이상 수집되면 요청량과 p95를 확인할 수 있다. 요청이 없는 구간의 p95와 오류율은 비어 있을 수 있다. CPU는 앱 JVM 프로세스 기준이며, 플랫폼 스레드 수에는 Java 21 가상 스레드가 포함되지 않는다. 최근 5분 GC 정지 시간 합계와 힙 사용량, HikariCP 사용률과 연결 대기를 p95 변화와 함께 본다. Grafana와 Prometheus 데이터는 실행 환경별 Docker 볼륨에 보관된다.
 
+#### 비즈니스 대시보드
+
+예약, 결제, 웨이팅, 고객 지표를 보는 비즈니스 대시보드 5개도 함께 등록된다. 지표 정의는 [비즈니스 메트릭](../docs/business-metrics.md)에 있다. 이 대시보드는 PostgreSQL을 읽기 전용 계정 `grafana_reader`로 직접 조회한다. 처음 한 번 `deploy` 디렉터리에서 계정을 만들고, 같은 암호를 `.env`에 넣은 뒤 Grafana를 다시 띄운다.
+
+```bash
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v reader_password="$1"' _ '<읽기 전용 암호>' < monitoring/grafana-reader.sql
+```
+
+```dotenv
+GRAFANA_DB_PASSWORD=<읽기 전용 암호>
+```
+
+암호를 넣지 않으면 기술 지표 대시보드는 그대로 동작하고, 비즈니스 대시보드만 DB 연결 오류를 표시한다. 행사 기간이나 기능 배포일은 Grafana 그래프에서 주석으로 추가한다.
+
 ### 웨이팅 장부 접수 켜기
 
 Redis와 워커는 함께 뜨지만, 매장을 전환하기 전까지는 기존 웨이팅 흐름 그대로다. 전환한 매장은 신청에 `Idempotency-Key` 헤더가 필요하고 202 대기표를 돌려준다. 그래서 프런트가 [대기표 흐름](../docs/frontend/waiting-receipt-lifecycle.md)을 지원한 뒤에 켠다. 오늘 이미 기존 방식으로 웨이팅을 받은 매장은 다음 날부터 켤 수 있다.
