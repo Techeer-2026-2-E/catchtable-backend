@@ -502,7 +502,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT date_trunc('week', reservation_start_at AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul' AS time, CASE WHEN coalesce(deposit_amount_snapshot, 0) > 0 THEN '예약금 있음' ELSE '예약금 없음' END AS metric, round(100.0 * count(*) FILTER (WHERE status = 'NO_SHOW') / count(*), 1) AS value FROM reservation WHERE status IN ('COMPLETED', 'NO_SHOW') AND $__timeFilter(reservation_start_at) AND reservation_start_at < (date_trunc('day', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul') AND reservation_start_at < (date_trunc('week', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul') GROUP BY 1, 2 ORDER BY 1"
+          "rawSql": "SELECT date_trunc('week', reservation_start_at AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul' AS time, CASE WHEN coalesce(deposit_amount_snapshot, 0) > 0 THEN '예약금 있음' ELSE '예약금 없음' END AS metric, round(100.0 * count(*) FILTER (WHERE status = 'NO_SHOW') / count(*), 1) AS value FROM reservation WHERE status IN ('COMPLETED', 'NO_SHOW') AND $__timeFilter(reservation_start_at) AND reservation_start_at < (date_trunc('day', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul') AND reservation_start_at >= ((date_trunc('week', ($__timeFrom()::timestamptz AT TIME ZONE 'Asia/Seoul') - interval '1 microsecond') + interval '1 week') AT TIME ZONE 'Asia/Seoul') AND reservation_start_at < (date_trunc('week', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul') GROUP BY 1, 2 ORDER BY 1"
         }
       ],
       "timeFrom": "3M"

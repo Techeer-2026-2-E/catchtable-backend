@@ -328,7 +328,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "WITH v AS (SELECT r.member_id, r.reservation_start_at AS visited, EXISTS (SELECT 1 FROM reservation n WHERE n.member_id = r.member_id AND n.created_at > r.reservation_start_at AND n.created_at <= r.reservation_start_at + interval '30 days') AS rebooked FROM reservation r WHERE r.status = 'COMPLETED' AND $__timeFilter(r.reservation_start_at) AND r.reservation_start_at < now() - interval '30 days')\nSELECT date_trunc('month', visited AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul' AS time, round(100.0 * count(DISTINCT member_id) FILTER (WHERE rebooked) / count(DISTINCT member_id), 1) AS \"재예약률\" FROM v GROUP BY 1 ORDER BY 1"
+          "rawSql": "WITH v AS (SELECT r.member_id, r.reservation_start_at AS visited, EXISTS (SELECT 1 FROM reservation n WHERE n.member_id = r.member_id AND n.confirmed_at IS NOT NULL AND n.created_at > r.reservation_start_at AND n.created_at <= r.reservation_start_at + interval '30 days') AS rebooked FROM reservation r WHERE r.status = 'COMPLETED' AND $__timeFilter(r.reservation_start_at) AND r.reservation_start_at >= ((date_trunc('month', ($__timeFrom()::timestamptz AT TIME ZONE 'Asia/Seoul') - interval '1 microsecond') + interval '1 month') AT TIME ZONE 'Asia/Seoul') AND r.reservation_start_at < now() - interval '30 days')\nSELECT date_trunc('month', visited AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul' AS time, round(100.0 * count(DISTINCT member_id) FILTER (WHERE rebooked) / count(DISTINCT member_id), 1) AS \"재예약률\" FROM v GROUP BY 1 ORDER BY 1"
         }
       ],
       "timeFrom": "6M"
@@ -354,12 +354,8 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "blue",
                 "value": null
-              },
-              {
-                "color": "red",
-                "value": 10
               }
             ]
           },
@@ -376,10 +372,19 @@
             },
             "properties": [
               {
-                "id": "color",
+                "id": "thresholds",
                 "value": {
-                  "mode": "fixed",
-                  "fixedColor": "text"
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 10
+                    }
+                  ]
                 }
               },
               {
