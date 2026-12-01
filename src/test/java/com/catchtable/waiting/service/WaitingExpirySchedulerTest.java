@@ -1,5 +1,8 @@
 package com.catchtable.waiting.service;
 
+import com.catchtable.history.dto.HistoryStatus;
+import com.catchtable.history.dto.HistoryType;
+import com.catchtable.history.service.HistoryService;
 import com.catchtable.member.entity.Member;
 import com.catchtable.member.entity.UserType;
 import com.catchtable.member.repository.MemberRepository;
@@ -24,6 +27,8 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.support.CronExpression;
 import org.springframework.test.context.event.ApplicationEvents;
 import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -33,6 +38,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -78,6 +84,8 @@ class WaitingExpirySchedulerTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired ApplicationEvents events;
     @Autowired Clock clock;
+    @Autowired WaitingQueryService queryService;
+    @Autowired HistoryService historyService;
 
     private final List<Store> stores = new ArrayList<>();
     private final List<Member> members = new ArrayList<>();
@@ -90,6 +98,7 @@ class WaitingExpirySchedulerTest {
     void setUp() {
         // 공용 DB에 남은 만료 대상 선처리
         scheduler.expireCalledWaitings();
+        scheduler.expireUnattendedWaitings();
         events.clear();
         now = OffsetDateTime.now(clock);
         owner = member("점주", UserType.OWNER);
@@ -195,6 +204,76 @@ class WaitingExpirySchedulerTest {
         verify(emitters.get(otherStoreCustomer.getId()), never()).send(any(SseEmitter.SseEventBuilder.class));
         flushSse();
         verify(emitters.get(otherDateCustomer.getId()), never()).send(any(SseEmitter.SseEventBuilder.class));
+    }
+
+    @Test
+    void unattendedScheduleRunsAtSixInSeoul() throws Exception {
+        Scheduled scheduled = WaitingExpiryScheduler.class.getMethod("expireUnattendedWaitings")
+                .getAnnotation(Scheduled.class);
+        assertThat(scheduled.cron()).isEqualTo("${waiting.unattended-expiry-cron:" + WaitingExpiryScheduler.UNATTENDED_CRON + "}");
+        assertThat(scheduled.zone()).isEqualTo("Asia/Seoul");
+
+        CronExpression cron = CronExpression.parse(WaitingExpiryScheduler.UNATTENDED_CRON);
+        ZonedDateTime beforeSix = ZonedDateTime.of(2030, 1, 11, 5, 59, 0, 0, ZoneId.of("Asia/Seoul"));
+        ZonedDateTime six = beforeSix.plusMinutes(1);
+        assertThat(cron.next(beforeSix)).isEqualTo(six);
+        assertThat(cron.next(six)).isEqualTo(six.plusDays(1));
+    }
+
+    @Test
+    void expiresOnlyPastUnattendedTeamsOnceWithoutNotifications() {
+        LocalDate yesterday = TODAY.minusDays(1);
+        Member customer = member("미호출 고객", UserType.CUSTOMER);
+        Waiting unattended = waiting(customer, store, yesterday, 1, WaitingStatus.WAITING, null);
+        Waiting todays = waiting(member("오늘 고객", UserType.CUSTOMER), store, TODAY, 1, WaitingStatus.WAITING, null);
+        Waiting called = waiting(member("호출 고객", UserType.CUSTOMER), store, yesterday, 2,
+                WaitingStatus.CALLED, now.plusMinutes(5));
+        Waiting confirmed = waiting(member("응답 고객", UserType.CUSTOMER), store, yesterday, 3,
+                WaitingStatus.CONFIRMED, now.plusMinutes(5));
+        Waiting canceled = waiting(member("취소 고객", UserType.CUSTOMER), store, yesterday, 4,
+                WaitingStatus.CANCELED, null);
+
+        assertThat(scheduler.expireUnattendedWaitings()).isEqualTo(1);
+        assertThat(scheduler.expireUnattendedWaitings()).isZero();
+
+        Waiting expired = waitingRepository.findById(unattended.getId()).orElseThrow();
+        assertThat(expired.getStatus()).isEqualTo(WaitingStatus.NO_SHOW);
+        assertThat(expired.getEndReason()).isEqualTo(WaitingEndReason.UNATTENDED_EXPIRED);
+        assertThat(expired.getEndedAt().toInstant()).isEqualTo(now.toInstant());
+        assertThat(historyRepository.findAllByWaitingIdOrderByIdAsc(unattended.getId())).singleElement()
+                .satisfies(history -> {
+                    assertThat(history.getPreviousStatus()).isEqualTo(WaitingStatus.WAITING);
+                    assertThat(history.getReason()).isEqualTo(WaitingEndReason.UNATTENDED_EXPIRED);
+                    assertThat(history.getActorId()).isNull();
+                });
+        assertThat(jdbc.queryForList("select event_type from waiting_event where waiting_id = ?", String.class,
+                unattended.getId())).containsExactly("UNATTENDED_EXPIRED");
+        assertThat(waitingRepository.findById(todays.getId()).orElseThrow().getStatus()).isEqualTo(WaitingStatus.WAITING);
+        assertThat(waitingRepository.findById(called.getId()).orElseThrow().getStatus()).isEqualTo(WaitingStatus.CALLED);
+        assertThat(waitingRepository.findById(confirmed.getId()).orElseThrow().getStatus())
+                .isEqualTo(WaitingStatus.CONFIRMED);
+        assertThat(waitingRepository.findById(canceled.getId()).orElseThrow().getStatus())
+                .isEqualTo(WaitingStatus.CANCELED);
+        assertThat(historyRepository.findAllByWaitingIdOrderByIdAsc(canceled.getId())).isEmpty();
+
+        // 고객·점주 알림과 대기열 변경 이벤트 없음
+        assertThat(events.stream(CustomerNotificationEvent.class)).isEmpty();
+        assertThat(events.stream(WaitingQueueChangedEvent.class)).isEmpty();
+        assertThat(jdbc.queryForObject("select count(*) from notification_job where store_id = ? or member_id in (?, ?)",
+                Long.class, store.getId(), customer.getId(), owner.getId())).isZero();
+
+        // 고객 화면은 같은 NO_SHOW라도 사유로 자동 정리를 구분한다
+        var position = queryService.getMyWaiting(customer.getId(), unattended.getId());
+        assertThat(position.status()).isEqualTo(WaitingStatus.NO_SHOW);
+        assertThat(position.endReason()).isEqualTo(WaitingEndReason.UNATTENDED_EXPIRED);
+        assertThat(position.teamsAhead()).isNull();
+        assertThat(historyService.getHistories(customer.getId(), HistoryType.WAITING, HistoryStatus.ENDED))
+                .singleElement()
+                .satisfies(item -> {
+                    assertThat(item.active()).isFalse();
+                    assertThat(item.status()).isEqualTo("NO_SHOW");
+                    assertThat(item.endReason()).isEqualTo(WaitingEndReason.UNATTENDED_EXPIRED);
+                });
     }
 
     private Waiting waiting(Member customer, Store target, LocalDate date, int number,

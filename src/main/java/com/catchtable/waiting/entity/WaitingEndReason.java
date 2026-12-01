@@ -6,5 +6,6 @@ public enum WaitingEndReason {
     NO_RESPONSE,
     NO_SHOW,
     AUTO_EXPIRED,
+    UNATTENDED_EXPIRED, // 호출 없이 접수일이 지나 06:00에 일괄 정리
     LEGACY_EXPIRED
 }

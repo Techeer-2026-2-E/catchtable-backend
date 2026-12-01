@@ -168,7 +168,9 @@ public class Waiting extends BaseTimeEntity {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
         detail = validateDetail(detail);
-        if (status != WaitingStatus.CALLED && status != WaitingStatus.CONFIRMED && status != WaitingStatus.NO_SHOW) {
+        // 호출된 적 없는 자동 정리 건은 미응답·노쇼로 바꾸지 않는다
+        if (status != WaitingStatus.CALLED && status != WaitingStatus.CONFIRMED && status != WaitingStatus.NO_SHOW
+                || endReason == WaitingEndReason.UNATTENDED_EXPIRED) {
             throw new BusinessException(ErrorCode.WAITING_NOT_TERMINABLE);
         }
         if (status == WaitingStatus.NO_SHOW && endReason == reason && Objects.equals(endDetail, detail)) {
@@ -269,6 +271,14 @@ public class Waiting extends BaseTimeEntity {
             return null;
         }
         return end(WaitingStatus.NO_SHOW, WaitingEndReason.AUTO_EXPIRED, "호출 후 응답·입장 기한 만료", null, now);
+    }
+
+    // 호출 없이 접수일이 지난 대기 정리
+    public WaitingEndHistory expireUnattended(LocalDate today, OffsetDateTime now) {
+        if (status != WaitingStatus.WAITING || !waitingDate.isBefore(today)) {
+            return null;
+        }
+        return end(WaitingStatus.NO_SHOW, WaitingEndReason.UNATTENDED_EXPIRED, "호출 없이 접수일 경과", null, now);
     }
 
     private WaitingEndHistory end(WaitingStatus nextStatus, WaitingEndReason reason, String detail,

@@ -2,6 +2,7 @@ package com.catchtable.waiting.dto;
 
 import com.catchtable.waiting.entity.ArrivalIntent;
 import com.catchtable.waiting.entity.Waiting;
+import com.catchtable.waiting.entity.WaitingEndReason;
 import com.catchtable.waiting.entity.WaitingStatus;
 
 import java.time.LocalDate;
@@ -20,7 +21,8 @@ public record WaitingPositionResponse(
         OffsetDateTime calledAt,  // 호출 시각 (호출 전·종료 시 null)
         OffsetDateTime expiresAt, // 호출 만료 시각 (호출 전·종료 시 null)
         OffsetDateTime respondedAt,
-        ArrivalIntent arrivalIntent
+        ArrivalIntent arrivalIntent,
+        WaitingEndReason endReason // 종료 사유 (진행 중 null). 같은 NO_SHOW라도 사유로 표시를 나눈다
 ) {
     public static WaitingPositionResponse of(Waiting waiting, Long teamsAhead)
     {
@@ -39,7 +41,8 @@ public record WaitingPositionResponse(
                 active ? waiting.getCalledAt() : null,
                 active ? waiting.getCallExpiresAt() : null,
                 active ? waiting.getRespondedAt() : null,
-                active ? waiting.getArrivalIntent() : null
+                active ? waiting.getArrivalIntent() : null,
+                waiting.getEndReason()
         );
     }
 }
