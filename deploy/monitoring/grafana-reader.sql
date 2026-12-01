@@ -18,6 +18,7 @@ GRANT SELECT (id, member_id, store_id, status, created_at, confirmed_at, cancell
     approval_payment_id) ON reservation TO grafana_reader;
 GRANT SELECT (id, reservation_id, amount, status, approved_at, failure_code, created_at) ON payment TO grafana_reader;
 GRANT SELECT (id, status, refund_amount, requested_at, completed_at) ON payment_refund TO grafana_reader;
+GRANT SELECT (payment_id, status) ON payment_status_history TO grafana_reader;
 GRANT SELECT (waiting_id, event_type, occurred_at) ON waiting_event TO grafana_reader;
 GRANT SELECT (id, status, updated_at) ON alimtalk_outbox TO grafana_reader;
 GRANT SELECT (id, kind, status, result, finished_at) ON notification_job TO grafana_reader;
