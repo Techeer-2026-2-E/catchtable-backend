@@ -102,6 +102,20 @@ class StoreOpenSearchKeywordSearchTest {
     }
 
     @Test
+    @DisplayName("0건 검색어로 많던 스파게티, 오마까세, 쭈꾸미도 매장을 찾는다")
+    void zeroResultKeywordsFindStoresAfterSynonyms() throws Exception {
+        long pasta = store(null, "파스타 키친", "WESTERN", "서울특별시 마포구 양화로 3");
+        long omakase = store(null, "스시 오마카세", "JAPANESE", "서울특별시 강남구 도산대로 5");
+        long jukkumi = store(null, "주꾸미 볶음", "KOREAN", "서울특별시 성동구 왕십리로 1");
+        long other = store(null, "김밥천국", "KOREAN", "서울특별시 종로구 종로 2");
+        reindexService.reindexAll();
+
+        assertThat(search("스파게티")).contains(pasta).doesNotContain(other);
+        assertThat(search("오마까세")).contains(omakase).doesNotContain(other);
+        assertThat(search("쭈꾸미")).contains(jukkumi).doesNotContain(other);
+    }
+
+    @Test
     @DisplayName("띄어쓰기가 달라도 매장 이름을 찾는다")
     void spacingIsIgnoredForName() throws Exception {
         long starbucks = store(null, "스타벅스 광장마켓점", "CAFE", "서울특별시 종로구 창경궁로 1");
