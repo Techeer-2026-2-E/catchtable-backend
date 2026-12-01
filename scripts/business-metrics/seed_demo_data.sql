@@ -263,16 +263,18 @@ INSERT INTO waiting (member_id, store_id, waiting_date, party_count, wait_number
                      end_reason, ended_at, called_at, call_expires_at, call_count, responded_at, arrival_intent,
                      entered_at, queue_order)
 SELECT member_id, store_id, day, 1 + (u_party * 3)::int, num,
-       CASE outcome WHEN 'LEFT' THEN 'WAITING' WHEN 'SEATED' THEN 'SEATED'
+       CASE outcome WHEN 'SEATED' THEN 'SEATED'
                     WHEN 'CUSTOMER_CANCEL' THEN 'CANCELED' WHEN 'OWNER_CANCEL' THEN 'CANCELED' ELSE 'NO_SHOW' END,
        created_at, now(),
        CASE outcome WHEN 'CUSTOMER_CANCEL' THEN 'CUSTOMER_CANCELED' WHEN 'OWNER_CANCEL' THEN 'OWNER_CANCELED'
                     WHEN 'NO_RESPONSE' THEN 'NO_RESPONSE' WHEN 'AUTO_EXPIRED' THEN 'AUTO_EXPIRED'
-                    WHEN 'NO_SHOW' THEN 'NO_SHOW' END,
+                    WHEN 'NO_SHOW' THEN 'NO_SHOW' WHEN 'LEFT' THEN 'UNATTENDED_EXPIRED' END,
        CASE WHEN outcome IN ('CUSTOMER_CANCEL', 'OWNER_CANCEL')
                 THEN created_at + interval '1 minute' * wait_min * (0.6 + u_resp * 0.35)
             WHEN outcome IN ('NO_RESPONSE', 'AUTO_EXPIRED', 'NO_SHOW')
-                THEN created_at + interval '1 minute' * (wait_min + 10) END,
+                THEN created_at + interval '1 minute' * (wait_min + 10)
+            -- 호출되지 않은 대기는 다음 날 06:00 일괄 정리
+            WHEN outcome = 'LEFT' THEN ((day + 1) + time '06:00') AT TIME ZONE 'Asia/Seoul' END,
        CASE WHEN outcome IN ('SEATED', 'NO_RESPONSE', 'AUTO_EXPIRED', 'NO_SHOW')
                 THEN created_at + interval '1 minute' * wait_min END,
        CASE WHEN outcome IN ('SEATED', 'NO_RESPONSE', 'AUTO_EXPIRED', 'NO_SHOW')
