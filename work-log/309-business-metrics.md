@@ -34,15 +34,30 @@
 
 | 확인한 내용 | 실제 명령 또는 방법과 환경 | 결과와 근거 |
 | --- | --- | --- |
-| 접속과 검색 기록 | `./gradlew test --tests 'com.catchtable.metric.*'` (격리된 로컬 PostgreSQL `catchtable_test`, Redis) | 9개 통과. 쓰기 스레드가 큐를 비우면 저장, 같은 날 두 번 요청해도 1행, 큐가 가득 차도 요청 200과 버린 수 집계, 쓰기 실패 뒤 다음 요청에서 재기록, 점주와 잘못된 헤더와 점주 API는 미기록, 검색은 첫 페이지만 기록하고 조건 동반 표시 |
+| 접속과 검색 기록 | `./gradlew test --tests 'com.catchtable.metric.*'` (격리된 로컬 PostgreSQL `catchtable_test`, Redis) | 10개 통과. 쓰기 스레드가 큐를 비우면 저장, 기억하는 고객 수 상한, 같은 날 두 번 요청해도 1행, 큐가 가득 차도 요청 200과 버린 수 집계, 쓰기 실패 뒤 다음 요청에서 재기록, 점주와 잘못된 헤더와 점주 API는 미기록, 검색은 첫 페이지만 기록하고 조건 동반 표시 |
 | 동의어 개선 | `StoreOpenSearchKeywordSearchTest` (Testcontainers OpenSearch, nori 포함) | 스파게티, 오마까세, 쭈꾸미로 해당 매장이 검색된다. 기존 14개를 포함해 15개 통과 |
-| 전체 빌드 | `DB_HOST=localhost DB_PORT=5544 DB_NAME=catchtable_test DB_USERNAME=catchtable DB_PASSWORD=catchtable REDIS_HOST=localhost REDIS_PORT=6390 ./gradlew build` (이 작업 전용 PostgreSQL 16, Redis 7 컨테이너) | 성공, 테스트 1,290개 실패 0 (접속 기록 비동기화 후 다시 실행) |
+| 전체 빌드 | `DB_HOST=localhost DB_PORT=5544 DB_NAME=catchtable_test DB_USERNAME=catchtable DB_PASSWORD=catchtable REDIS_HOST=localhost REDIS_PORT=6390 ./gradlew build` (이 작업 전용 PostgreSQL 16, Redis 7 컨테이너) | 성공, 테스트 1,291개 실패 0 (리뷰 반영 후 다시 실행) |
 | 대시보드 쿼리 | `check_dashboard_sql.py`를 `grafana_reader` 계정으로 빈 스키마와 시연 DB에서 실행 | 쿼리 47개 모두 성공. 가장 느린 쿼리 130ms. 처음에는 퍼널 쿼리가 0.85초여서 결제 조인 방식을 바꿨다 |
 | 읽기 전용 권한 | 같은 검사를 `grafana_reader`로 실행 | 처음에 퍼널 쿼리가 허용하지 않은 열까지 읽어 권한 오류가 났고 필요한 열만 읽도록 고쳤다 |
 | 화면 | 로컬 Grafana 13.3.1에 시연 DB를 연결해 5개 대시보드를 Playwright로 캡처 | 모든 패널이 표시됨. Prometheus 패널 2개는 로컬에 Prometheus가 없어 비어 있음 |
 | 배포 구성 | `docker compose -f docker-compose.yml -f compose.monitoring.yml config` | 계정 환경변수가 기본값으로 채워짐 |
 
 CI, 실제 배포 서버, 프런트 연동은 확인하지 않았다. 시연 데이터의 수치(검색 0건 비율 감소 폭 등)는 시연용으로 정한 값이고 실측이 아니다.
+
+## PR 리뷰 반영 (2026-12-01, #310)
+
+CodeRabbit 리뷰 11건 중 9건을 고쳤다.
+
+- 기억하는 고객 표시(`recordedDates`)에 상한(10만 명)과 날짜 교체를 두었다. 헤더에 아무 숫자나 보내면 메모리가 계속 커질 수 있었다(Major).
+- 첫 화면 노쇼율은 예약금 유무를 합친 값이라 색으로 판정하지 않는다.
+- 월별, 주별 추이는 온전한 달과 주부터 그린다.
+- 재예약은 확정 예약만 센다.
+- 휴면 고객은 수가 아니라 증가율에 기준 색을 적용한다.
+- 429, 503 패널은 `/api/user/`만 센다.
+- 데이터소스 암호는 `$GRAFANA_DB_PASSWORD` 형식으로 바꿨다. 중괄호 형식은 암호 안의 `$`를 다시 풀어서 깨진다.
+- 시연 데이터의 실패 코드 배열 인덱스를 고쳤다.
+
+남긴 2건은 지표 정의를 바꾸는 일이라 다음 작업으로 둔다. 결과 불명을 건수 대신 승인 요청 대비 비율로 보이는 것과, 진행 중인 웨이팅을 기다린 시간 구간의 분모에 넣는 것이다.
 
 ## 남은 점과 후속 작업
 
