@@ -216,7 +216,7 @@
       "gridPos": {
         "x": 0,
         "y": 10,
-        "w": 8,
+        "w": 6,
         "h": 8
       },
       "datasource": {
@@ -288,9 +288,9 @@
       "title": "결제 성공률 (일별)",
       "description": "승인 ÷ (승인 + 실패). 나쁨: 95% 미만. 먼저 확인: 결제 실패 사유. 개선: PG 오류면 PG 대응과 재확인 주기, 카드 거절이면 결제 안내 문구.",
       "gridPos": {
-        "x": 8,
+        "x": 6,
         "y": 10,
-        "w": 8,
+        "w": 6,
         "h": 8
       },
       "datasource": {
@@ -360,11 +360,11 @@
       "id": 7,
       "type": "bargauge",
       "title": "결제 실패 사유",
-      "description": "실패 코드 상위 5개와 결과 불명. 나쁨: 결과 불명이 승인 요청의 1% 초과. 개선: PG 대응, 재확인 주기 조정.",
+      "description": "실패 건의 실패 코드 상위 5개. 결과 불명은 실패가 아니라서 옆의 결과 불명 비율 패널에서 따로 본다. 개선: 고객 사유면 결제 안내 문구, PG 오류면 PG 대응.",
       "gridPos": {
-        "x": 16,
+        "x": 12,
         "y": 10,
-        "w": 8,
+        "w": 6,
         "h": 8
       },
       "datasource": {
@@ -419,12 +419,102 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "(SELECT coalesce(failure_code, '(코드 없음)') AS \"사유\", count(*) AS \"건수\" FROM payment WHERE status = 'FAILED' AND $__timeFilter(created_at) GROUP BY 1 ORDER BY 2 DESC LIMIT 5)\nUNION ALL\nSELECT '결과 불명 (TIMEOUT)', count(*) FROM payment WHERE status = 'TIMEOUT' AND $__timeFilter(created_at)"
+          "rawSql": "SELECT coalesce(failure_code, '(코드 없음)') AS \"사유\", count(*) AS \"건수\" FROM payment WHERE status = 'FAILED' AND $__timeFilter(created_at) GROUP BY 1 ORDER BY 2 DESC LIMIT 5"
         }
       ]
     },
     {
       "id": 8,
+      "type": "stat",
+      "title": "결과 불명 비율",
+      "description": "승인을 요청한 결제 중 결과 불명(TIMEOUT)을 한 번이라도 거친 비율. 재확인 작업이 나중에 정리해도 남도록 결제 상태 이력으로 센다. 나쁨: 1% 초과. 먼저 확인: PG 상태, 재확인 작업 지연. 개선: PG 대응, 재확인 주기 조정.",
+      "gridPos": {
+        "x": 18,
+        "y": 10,
+        "w": 6,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percent",
+          "decimals": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "직전 기간 대비.*"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "horizontal"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH q AS (SELECT $__timeFrom()::timestamptz AS f, $__timeTo()::timestamptz AS t),\ncur AS (WITH x AS (SELECT p.status, EXISTS (SELECT 1 FROM payment_status_history h WHERE h.payment_id = p.id AND h.status = 'TIMEOUT') AS unknown FROM payment p, q WHERE p.created_at >= q.f AND p.created_at < q.t)\nSELECT round(100.0 * count(*) FILTER (WHERE unknown) / NULLIF(count(*) FILTER (WHERE unknown OR status IN ('DONE', 'PARTIAL_REFUNDED', 'REFUNDED', 'FAILED')), 0), 1) AS v FROM x),\nprev AS (WITH x AS (SELECT p.status, EXISTS (SELECT 1 FROM payment_status_history h WHERE h.payment_id = p.id AND h.status = 'TIMEOUT') AS unknown FROM payment p, q WHERE p.created_at >= q.f - (q.t - q.f) AND p.created_at < q.f)\nSELECT round(100.0 * count(*) FILTER (WHERE unknown) / NULLIF(count(*) FILTER (WHERE unknown OR status IN ('DONE', 'PARTIAL_REFUNDED', 'REFUNDED', 'FAILED')), 0), 1) AS v FROM x)\nSELECT cur.v AS \"이번 기간\", round(cur.v - prev.v, 1) AS \"직전 기간 대비 %p\" FROM cur, prev"
+        }
+      ]
+    },
+    {
+      "id": 9,
       "type": "row",
       "title": "노쇼와 예약금",
       "collapsed": false,
@@ -437,7 +527,7 @@
       "panels": []
     },
     {
-      "id": 9,
+      "id": 10,
       "type": "timeseries",
       "title": "노쇼율 (주별, 예약금 유무)",
       "description": "노쇼 ÷ (방문 완료 + 노쇼), 방문 예정일 기준, 방문일이 지난 예약만. 나쁨: 예약금 없는 예약 10%, 있는 예약 3% 초과. 개선: 방문 전 알림, 예약금 권유.",
@@ -508,7 +598,7 @@
       "timeFrom": "3M"
     },
     {
-      "id": 10,
+      "id": 11,
       "type": "stat",
       "title": "노쇼 미처리 예약",
       "description": "방문일이 지났는데 입장 확인도 노쇼 처리도 없는 확정 예약의 비율. 노쇼는 점주가 직접 표시해서 따로 센다. 나쁨: 5% 초과. 개선: 점주에게 처리 요청 알림.",
@@ -598,7 +688,7 @@
       ]
     },
     {
-      "id": 11,
+      "id": 12,
       "type": "stat",
       "title": "예약금 유무에 따른 노쇼율 차이",
       "description": "예약금 없는 예약의 노쇼율에서 있는 예약의 노쇼율을 뺀 값. 인과가 아니라 관계다. 나쁨: 2%p 미만이면 예약금을 권할 근거가 약하다.",
@@ -688,7 +778,7 @@
       ]
     },
     {
-      "id": 12,
+      "id": 13,
       "type": "bargauge",
       "title": "예약금 구간별 노쇼율",
       "description": "예약 당시 예약금 기준. 구간별 건수가 적으면 값이 출렁인다. 개선: 점주에게 권할 예약금 금액.",
@@ -756,7 +846,7 @@
       ]
     },
     {
-      "id": 13,
+      "id": 14,
       "type": "row",
       "title": "취소와 환불",
       "collapsed": false,
@@ -769,7 +859,7 @@
       "panels": []
     },
     {
-      "id": 14,
+      "id": 15,
       "type": "bargauge",
       "title": "환불 정책별 고객 취소율",
       "description": "확정된 예약금 예약 중 고객이 취소한 비율, 예약 당시 정책별. 분석용. 개선: 매장에 권할 기본 정책.",
@@ -837,7 +927,7 @@
       ]
     },
     {
-      "id": 15,
+      "id": 16,
       "type": "bargauge",
       "title": "고객 취소 시점",
       "description": "방문 예정일 기준 며칠 전에 취소했나. 정책의 환불 구간과 같은 칸. 나쁨: 당일 취소가 30% 초과. 개선: 환불 구간 경계 조정.",
@@ -904,7 +994,7 @@
       ]
     },
     {
-      "id": 16,
+      "id": 17,
       "type": "stat",
       "title": "환불률",
       "description": "완료된 환불 금액 ÷ 예약금 결제액. 나쁨: 15% 초과. 먼저 확인: 정책별 취소율, 점주 취소율.",
@@ -994,7 +1084,7 @@
       ]
     },
     {
-      "id": 17,
+      "id": 18,
       "type": "table",
       "title": "점주 취소율 상위 매장",
       "description": "확정 예약 5건 이상인 매장만. 나쁨: 3% 초과. 개선: 점주 안내, 패널티 정책 검토.",
