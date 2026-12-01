@@ -57,8 +57,11 @@ ALIMTALK_ENABLED=true ALIMTALK_MODE=simulation ./gradlew bootRun
 | `SOLAPI_API_KEY`, `SOLAPI_API_SECRET` | 요청 HMAC 인증. 모의 서버에서는 가짜 값 사용 |
 | `SOLAPI_CHANNEL_ID`, `SOLAPI_TEMPLATE_ID` | 채널·템플릿 식별자. 모의 서버에서는 가짜 값 사용 |
 | `SOLAPI_WEBHOOK_SECRET` | 결과 웹훅 인증용 원문 secret. `solapi` 모드에서 필수 |
+| `SOLAPI_SENDER_NUMBER` | SOLAPI에 사전 등록한 발신번호. 설정하면 문자 대체 발송을 켠다. 비우면 끈다 |
 
-템플릿 변수는 `#{매장명}`, `#{대기번호}`, `#{입장기한}`이며 기한은 `Asia/Seoul`의 `HH:mm`이다. 실제 승인 템플릿과의 일치는 검증하지 않았다. SMS 대체 발송은 제공하지 않으며 HTTP 요청에 `disableSms=true`를 명시한다.
+템플릿 변수는 `#{매장명}`, `#{대기번호}`, `#{입장기한}`이며 기한은 `Asia/Seoul`의 `HH:mm`이다. 실제 승인 템플릿과의 일치는 검증하지 않았다.
+
+문자 대체 발송(#311)은 SOLAPI 자동 대체를 쓴다. `SOLAPI_SENDER_NUMBER`가 있으면 요청에 `from`과 `disableSms=false`를 넣는다. 알림톡이 실패하면 SOLAPI가 같은 메시지를 SMS·LMS로 보낸다. 발신번호가 없으면 대체 문자도 실패하므로, 비어 있을 때는 지금처럼 `disableSms=true`로 보낸다. 대체 문자 요금은 별도로 차감된다. 시도 횟수(최대 3회)·간격·결과 불명 처리는 바꾸지 않았다. 대체 문자까지 실패한 건은 기존처럼 `FAILED`로 남는다.
 
 ## 웹훅 계약
 
@@ -66,7 +69,7 @@ ALIMTALK_ENABLED=true ALIMTALK_MODE=simulation ./gradlew bootRun
 
 - `X-Solapi-Secret`: 설정한 `SOLAPI_WEBHOOK_SECRET`을 SHA1으로 해시한 소문자16진수40자리. 원문 secret을 보내지 않는다.
 - `X-Solapi-Event-Name: SINGLE-REPORT`
-- JSON 본문: 보고 객체의 배열. `messageId`, `type=ATA`, `to`, `statusCode`, `customFields.outboxId`, `customFields.attempt`를 대조한다. `to`는 발송 요청의 공백·하이픈을 제거한 번호와 같아야 한다.
+- JSON 본문: 보고 객체의 배열. `messageId`, `type`(`ATA`, 대체 발송 시 `SMS`·`LMS`), `to`, `statusCode`, `customFields.outboxId`, `customFields.attempt`를 대조한다. `to`는 발송 요청의 공백·하이픈을 제거한 번호와 같아야 한다.
 - 인증 실패는401, 인증된 `SINGLE-REPORT`의 배열이 아닌 본문은400, 수락은 본문 없는200이다. 다른 이벤트나 이 서비스 요청과 맞지 않는 보고는 결과를 변경하지 않고200을 반환한다.
 - 이전 차수·다른 수신자·다른 메시지ID·모의 모드 요청의 보고는 반영하지 않는다. 중복 보고나 늦은 실패로 최종 성공을 덮어쓰지 않는다.
 

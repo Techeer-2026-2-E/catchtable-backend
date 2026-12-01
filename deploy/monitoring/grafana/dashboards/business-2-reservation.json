@@ -1,0 +1,1081 @@
+{
+  "uid": "catchtable-biz-reservation",
+  "title": "비즈니스 2 예약과 결제",
+  "description": "예약이 어디서 끊기고, 예약금과 환불 정책이 노쇼와 취소에 어떤 관계가 있는지 본다. 숫자는 선택한 기간 기준이고, 비교는 직전 같은 길이 기간이다. 정의: docs/business-metrics.md",
+  "tags": [
+    "catchtable",
+    "비즈니스"
+  ],
+  "timezone": "Asia/Seoul",
+  "editable": true,
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timepicker": {},
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "행사 기간과 기능 배포일",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "links": [
+    {
+      "title": "비즈니스 대시보드",
+      "type": "dashboards",
+      "tags": [
+        "비즈니스"
+      ],
+      "asDropdown": true,
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "예약금 예약 퍼널",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "bargauge",
+      "title": "예약금 예약 퍼널",
+      "description": "예약금 예약만 다룬다(예약금이 없으면 바로 확정). 먼저 확인: 가장 크게 줄어든 단계.",
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "locale"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "minVizHeight": 16,
+        "maxVizHeight": 28,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 22
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH h AS (SELECT r.status, r.confirmed_at, r.hold_expires_at, p.status AS pay_status FROM reservation r LEFT JOIN (SELECT DISTINCT ON (reservation_id) reservation_id, status FROM payment WHERE created_at >= $__timeFrom()::timestamptz ORDER BY reservation_id, id DESC) p ON p.reservation_id = r.id WHERE r.deposit_amount_snapshot > 0 AND $__timeFilter(r.created_at))\nSELECT \"단계\", \"건수\" FROM (VALUES\n  (1, '선점', (SELECT count(*) FROM h)),\n  (2, '결제창 진입', (SELECT count(*) FROM h WHERE pay_status IS NOT NULL)),\n  (3, '결제 승인 (확정)', (SELECT count(*) FROM h WHERE confirmed_at IS NOT NULL)),\n  (4, '방문 완료', (SELECT count(*) FROM h WHERE status = 'COMPLETED'))\n) f(n, \"단계\", \"건수\") ORDER BY n"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "bargauge",
+      "title": "단계 사이 이탈",
+      "description": "퍼널 단계 사이에서 빠진 예약을 원인별로 나눈다.",
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "locale"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "minVizHeight": 16,
+        "maxVizHeight": 28,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 22
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH h AS (SELECT r.status, r.confirmed_at, r.hold_expires_at, p.status AS pay_status FROM reservation r LEFT JOIN (SELECT DISTINCT ON (reservation_id) reservation_id, status FROM payment WHERE created_at >= $__timeFrom()::timestamptz ORDER BY reservation_id, id DESC) p ON p.reservation_id = r.id WHERE r.deposit_amount_snapshot > 0 AND $__timeFilter(r.created_at))\nSELECT \"이탈\", \"건수\" FROM (VALUES\n  (1, '결제창 진입 전 만료', (SELECT count(*) FROM h WHERE pay_status IS NULL AND (status = 'EXPIRED' OR (status = 'PENDING_PAYMENT' AND hold_expires_at < now())))),\n  (2, '결제창 이탈 (유효시간 만료)', (SELECT count(*) FROM h WHERE pay_status = 'CANCELED')),\n  (3, '결제 실패', (SELECT count(*) FROM h WHERE pay_status = 'FAILED')),\n  (4, '확정 후 취소', (SELECT count(*) FROM h WHERE status = 'CANCELLED' AND confirmed_at IS NOT NULL)),\n  (5, '노쇼', (SELECT count(*) FROM h WHERE status = 'NO_SHOW'))\n) f(n, \"이탈\", \"건수\") ORDER BY n"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "row",
+      "title": "결제",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "결제 대기 만료율 (일별)",
+      "description": "결제 없이 만료된 선점 ÷ 예약금 선점. 나쁨: 15% 초과. 먼저 확인: 단계 사이 이탈에서 결제창 진입 전인지 후인지. 개선: 결제 단계 단축, 선점 시간(현재 5분) 조정.",
+      "gridPos": {
+        "x": 0,
+        "y": 10,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 15
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "percent",
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "pointSize": 6,
+            "showPoints": "always",
+            "spanNulls": true,
+            "fillOpacity": 10,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('day', r.created_at AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul' AS time, round(100.0 * count(*) FILTER (WHERE r.confirmed_at IS NULL AND (r.status = 'EXPIRED' OR (r.status = 'PENDING_PAYMENT' AND r.hold_expires_at < now() AND r.approval_payment_id IS NULL))) / count(*), 1) AS \"결제 대기 만료율\" FROM reservation r WHERE r.deposit_amount_snapshot > 0 AND $__timeFilter(r.created_at) GROUP BY 1 ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "결제 성공률 (일별)",
+      "description": "승인 ÷ (승인 + 실패). 나쁨: 95% 미만. 먼저 확인: 결제 실패 사유. 개선: PG 오류면 PG 대응과 재확인 주기, 카드 거절이면 결제 안내 문구.",
+      "gridPos": {
+        "x": 8,
+        "y": 10,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 95
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "percent",
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "pointSize": 6,
+            "showPoints": "always",
+            "spanNulls": true,
+            "fillOpacity": 10,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('day', created_at AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul' AS time, round(100.0 * count(*) FILTER (WHERE status IN ('DONE', 'PARTIAL_REFUNDED', 'REFUNDED')) / NULLIF(count(*) FILTER (WHERE status IN ('DONE', 'PARTIAL_REFUNDED', 'REFUNDED', 'FAILED')), 0), 1) AS \"결제 성공률\" FROM payment WHERE $__timeFilter(created_at) GROUP BY 1 ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "bargauge",
+      "title": "결제 실패 사유",
+      "description": "실패 코드 상위 5개와 결과 불명. 나쁨: 결과 불명이 승인 요청의 1% 초과. 개선: PG 대응, 재확인 주기 조정.",
+      "gridPos": {
+        "x": 16,
+        "y": 10,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "locale"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "minVizHeight": 16,
+        "maxVizHeight": 28,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 22
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "(SELECT coalesce(failure_code, '(코드 없음)') AS \"사유\", count(*) AS \"건수\" FROM payment WHERE status = 'FAILED' AND $__timeFilter(created_at) GROUP BY 1 ORDER BY 2 DESC LIMIT 5)\nUNION ALL\nSELECT '결과 불명 (TIMEOUT)', count(*) FROM payment WHERE status = 'TIMEOUT' AND $__timeFilter(created_at)"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "row",
+      "title": "노쇼와 예약금",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "노쇼율 (주별, 예약금 유무)",
+      "description": "노쇼 ÷ (방문 완료 + 노쇼), 방문 예정일 기준, 방문일이 지난 예약만. 나쁨: 예약금 없는 예약 10%, 있는 예약 3% 초과. 개선: 방문 전 알림, 예약금 권유.",
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "percent",
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "pointSize": 6,
+            "showPoints": "always",
+            "spanNulls": true,
+            "fillOpacity": 10,
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('week', reservation_start_at AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul' AS time, CASE WHEN coalesce(deposit_amount_snapshot, 0) > 0 THEN '예약금 있음' ELSE '예약금 없음' END AS metric, round(100.0 * count(*) FILTER (WHERE status = 'NO_SHOW') / count(*), 1) AS value FROM reservation WHERE status IN ('COMPLETED', 'NO_SHOW') AND $__timeFilter(reservation_start_at) AND reservation_start_at < (date_trunc('day', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul') AND reservation_start_at >= ((date_trunc('week', ($__timeFrom()::timestamptz AT TIME ZONE 'Asia/Seoul') - interval '1 microsecond') + interval '1 week') AT TIME ZONE 'Asia/Seoul') AND reservation_start_at < (date_trunc('week', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul') GROUP BY 1, 2 ORDER BY 1"
+        }
+      ],
+      "timeFrom": "3M"
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "노쇼 미처리 예약",
+      "description": "방문일이 지났는데 입장 확인도 노쇼 처리도 없는 확정 예약의 비율. 노쇼는 점주가 직접 표시해서 따로 센다. 나쁨: 5% 초과. 개선: 점주에게 처리 요청 알림.",
+      "gridPos": {
+        "x": 12,
+        "y": 19,
+        "w": 6,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 5
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percent",
+          "decimals": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "직전 기간 대비.*"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "horizontal"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT round(100.0 * count(*) FILTER (WHERE status = 'CONFIRMED' AND checked_in_at IS NULL) / NULLIF(count(*), 0), 1) AS \"노쇼 미처리 예약\" FROM reservation WHERE status IN ('CONFIRMED', 'COMPLETED', 'NO_SHOW') AND $__timeFilter(reservation_start_at) AND reservation_start_at < (date_trunc('day', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "예약금 유무에 따른 노쇼율 차이",
+      "description": "예약금 없는 예약의 노쇼율에서 있는 예약의 노쇼율을 뺀 값. 인과가 아니라 관계다. 나쁨: 2%p 미만이면 예약금을 권할 근거가 약하다.",
+      "gridPos": {
+        "x": 18,
+        "y": 19,
+        "w": 6,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 2
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "none",
+          "decimals": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "직전 기간 대비.*"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "horizontal"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH x AS (SELECT coalesce(deposit_amount_snapshot, 0) > 0 AS dep, status FROM reservation WHERE status IN ('COMPLETED', 'NO_SHOW') AND $__timeFilter(reservation_start_at) AND reservation_start_at < (date_trunc('day', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul'))\nSELECT round(100.0 * count(*) FILTER (WHERE NOT dep AND status = 'NO_SHOW') / NULLIF(count(*) FILTER (WHERE NOT dep), 0) - 100.0 * count(*) FILTER (WHERE dep AND status = 'NO_SHOW') / NULLIF(count(*) FILTER (WHERE dep), 0), 1) AS \"없음 - 있음 (%p)\" FROM x"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "bargauge",
+      "title": "예약금 구간별 노쇼율",
+      "description": "예약 당시 예약금 기준. 구간별 건수가 적으면 값이 출렁인다. 개선: 점주에게 권할 예약금 금액.",
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percent",
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "minVizHeight": 16,
+        "maxVizHeight": 28,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 22
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT \"예약금\", \"노쇼율\" FROM (SELECT b.n, b.label AS \"예약금\", round(100.0 * count(r.id) FILTER (WHERE r.status = 'NO_SHOW') / NULLIF(count(r.id), 0), 1) AS \"노쇼율\"\nFROM (VALUES (1, '없음'), (2, '1만 원 미만'), (3, '1만~3만 원'), (4, '3만 원부터')) b(n, label)\nLEFT JOIN reservation r ON r.status IN ('COMPLETED', 'NO_SHOW') AND $__timeFilter(r.reservation_start_at) AND r.reservation_start_at < (date_trunc('day', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul') AND b.n = CASE WHEN coalesce(r.deposit_amount_snapshot, 0) = 0 THEN 1 WHEN r.deposit_amount_snapshot < 10000 THEN 2 WHEN r.deposit_amount_snapshot < 30000 THEN 3 ELSE 4 END\nGROUP BY b.n, b.label) t ORDER BY n"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "row",
+      "title": "취소와 환불",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 35,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 14,
+      "type": "bargauge",
+      "title": "환불 정책별 고객 취소율",
+      "description": "확정된 예약금 예약 중 고객이 취소한 비율, 예약 당시 정책별. 분석용. 개선: 매장에 권할 기본 정책.",
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percent",
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "minVizHeight": 16,
+        "maxVizHeight": 28,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 22
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT \"환불 정책\", \"고객 취소율\" FROM (SELECT b.n, b.label AS \"환불 정책\", round(100.0 * count(r.id) FILTER (WHERE r.status = 'CANCELLED' AND r.cancellation_actor = 'CUSTOMER') / NULLIF(count(r.id), 0), 1) AS \"고객 취소율\"\nFROM (VALUES (1, 'FLEXIBLE', '유연'), (2, 'STANDARD', '일반'), (3, 'STRICT', '엄격')) b(n, code, label)\nLEFT JOIN reservation r ON r.refund_policy_snapshot = b.code AND r.confirmed_at IS NOT NULL AND $__timeFilter(r.confirmed_at)\nGROUP BY b.n, b.label) t ORDER BY n"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "bargauge",
+      "title": "고객 취소 시점",
+      "description": "방문 예정일 기준 며칠 전에 취소했나. 정책의 환불 구간과 같은 칸. 나쁨: 당일 취소가 30% 초과. 개선: 환불 구간 경계 조정.",
+      "gridPos": {
+        "x": 8,
+        "y": 36,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "locale"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "minVizHeight": 16,
+        "maxVizHeight": 28,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 22
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT b.label AS \"취소 시점\", count(x.n) AS \"건수\"\nFROM (VALUES (0, '당일'), (1, '1일 전'), (2, '2일 전'), (3, '3일 이상 전')) b(n, label)\nLEFT JOIN (SELECT least(greatest((reservation_start_at AT TIME ZONE 'Asia/Seoul')::date - (cancelled_at AT TIME ZONE 'Asia/Seoul')::date, 0), 3) AS n FROM reservation WHERE status = 'CANCELLED' AND cancellation_actor = 'CUSTOMER' AND confirmed_at IS NOT NULL AND $__timeFilter(cancelled_at)) x ON x.n = b.n\nGROUP BY b.n, b.label ORDER BY b.n"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "stat",
+      "title": "환불률",
+      "description": "완료된 환불 금액 ÷ 예약금 결제액. 나쁨: 15% 초과. 먼저 확인: 정책별 취소율, 점주 취소율.",
+      "gridPos": {
+        "x": 16,
+        "y": 36,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 15
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percent",
+          "decimals": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "직전 기간 대비.*"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "horizontal"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT round(100.0 * (SELECT coalesce(sum(refund_amount), 0) FROM payment_refund WHERE status = 'COMPLETED' AND $__timeFilter(completed_at)) / NULLIF((SELECT sum(amount) FROM payment WHERE status IN ('DONE', 'PARTIAL_REFUNDED', 'REFUNDED') AND $__timeFilter(approved_at)), 0), 1) AS \"환불률\""
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "table",
+      "title": "점주 취소율 상위 매장",
+      "description": "확정 예약 5건 이상인 매장만. 나쁨: 3% 초과. 개선: 점주 안내, 패널티 정책 검토.",
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "minWidth": 50
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "점주 취소율 %"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 3
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT s.name AS \"매장\", count(*) AS \"확정 예약\", count(*) FILTER (WHERE r.status = 'CANCELLED' AND r.cancellation_actor = 'OWNER') AS \"점주 취소\", round(100.0 * count(*) FILTER (WHERE r.status = 'CANCELLED' AND r.cancellation_actor = 'OWNER') / count(*), 1) AS \"점주 취소율 %\"\nFROM reservation r JOIN store s ON s.id = r.store_id WHERE r.confirmed_at IS NOT NULL AND $__timeFilter(r.confirmed_at)\nGROUP BY s.id, s.name HAVING count(*) >= 5 ORDER BY \"점주 취소율 %\" DESC, \"확정 예약\" DESC LIMIT 10"
+        }
+      ]
+    }
+  ]
+}

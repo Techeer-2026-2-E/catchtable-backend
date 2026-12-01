@@ -1,6 +1,7 @@
 package com.catchtable.store.controller;
 
 
+import com.catchtable.metric.BusinessMetricRecorder;
 import com.catchtable.store.dto.CategoryResponse;
 import com.catchtable.store.dto.MapBoundsCondition;
 import com.catchtable.store.dto.MapBoundsListCondition;
@@ -33,6 +34,7 @@ import java.util.List;
 public class UserStoreController {
 
     private final StoreService service;
+    private final BusinessMetricRecorder metricRecorder;
     private final NearbyStoreService nearbyStoreService;
     private final MapBoundsService mapBoundsService;
 
@@ -45,7 +47,14 @@ public class UserStoreController {
     @GetMapping("/stores")
     public ResponseEntity<StoreListResponse> searchStores(@Valid @ModelAttribute StoreSearchCondition condition)
     {
-        return ResponseEntity.ok(service.searchStores(condition));
+        StoreListResponse response = service.searchStores(condition);
+        // 키워드 검색 한 번은 첫 페이지 요청 한 번으로 센다
+        if (condition.keyword() != null && condition.page() == 0) {
+            boolean filtered = condition.category() != null || condition.partySize() != null
+                    || condition.hasDateTime();
+            metricRecorder.recordSearch(condition.keyword(), filtered, response.stores().size());
+        }
+        return ResponseEntity.ok(response);
     }
 
     @GetMapping("/stores/home")
