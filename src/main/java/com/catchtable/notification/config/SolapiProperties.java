@@ -14,4 +14,6 @@ public class SolapiProperties {
     private String channelId = "";
     private String templateId = "";
     private String webhookSecret = "";
+    // 사전 등록 발신번호. 비어 있으면 문자 대체 발송을 끈다.
+    private String senderNumber = "";
 }

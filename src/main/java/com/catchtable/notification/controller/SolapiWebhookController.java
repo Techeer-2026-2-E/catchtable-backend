@@ -52,7 +52,7 @@ public class SolapiWebhookController {
         var delivery = outbox.find(id).orElse(null);
         String messageId = report.path("messageId").asText("");
         if (delivery == null || !delivery.transportMode().equals("solapi")
-                || !messageId.matches("[A-Za-z0-9_-]{1,64}") || !"ATA".equals(report.path("type").asText())
+                || !messageId.matches("[A-Za-z0-9_-]{1,64}") || !SolapiStatus.isCallType(report.path("type").asText())
                 || !delivery.recipient().replaceAll("[\\s-]", "").equals(report.path("to").asText())) return;
         outbox.recordResult(id, attempt, SolapiStatus.result(report.path("statusCode").asText(), messageId),
                 OffsetDateTime.now(clock));
