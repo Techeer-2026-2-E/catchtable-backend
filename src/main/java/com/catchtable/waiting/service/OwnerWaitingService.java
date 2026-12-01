@@ -7,6 +7,7 @@ import com.catchtable.member.entity.UserType;
 import com.catchtable.member.repository.MemberRepository;
 import com.catchtable.notification.dto.CustomerNotificationEvent;
 import com.catchtable.notification.dto.NotificationType;
+import com.catchtable.notification.repository.AlimtalkOutboxRepository;
 import com.catchtable.notification.service.NotificationService;
 import com.catchtable.store.entity.Store;
 import com.catchtable.store.entity.StoreTable;
@@ -42,6 +43,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -56,6 +58,7 @@ public class OwnerWaitingService {
     private final StoreTableRepository storeTableRepository;
     private final MemberRepository memberRepository;
     private final NotificationService notificationService;
+    private final AlimtalkOutboxRepository alimtalkOutboxRepository;
     private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
     private final StoreSearchOutbox storeSearchOutbox;
@@ -63,9 +66,10 @@ public class OwnerWaitingService {
     public List<OwnerWaitingResponse> getWaitings(Long memberId, Long storeId) {
         requireOwnerStore(memberId, storeId);
         List<StoreTable> tables = storeTableRepository.findAllByStoreIdOrderByTableNumberAsc(storeId);
+        Set<Long> noticeFailed = alimtalkOutboxRepository.failedCallWaitingIds(storeId);
         return waitingRepository.findAllByStoreIdAndWaitingDateAndStatusInOrderByQueueOrderAsc(
                         storeId, LocalDate.now(clock), WaitingStatus.ACTIVE).stream()
-                .map(waiting -> OwnerWaitingResponse.from(waiting, tables))
+                .map(waiting -> OwnerWaitingResponse.from(waiting, tables, noticeFailed.contains(waiting.getId())))
                 .toList();
     }
 

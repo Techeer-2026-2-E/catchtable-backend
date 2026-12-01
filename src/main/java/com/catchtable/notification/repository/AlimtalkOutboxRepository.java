@@ -3,8 +3,11 @@ package com.catchtable.notification.repository;
 import com.catchtable.notification.client.AlimtalkGateway.Outcome;
 import com.catchtable.notification.client.AlimtalkGateway.Result;
 import com.catchtable.notification.dto.AlimtalkDelivery;
+import com.catchtable.notification.dto.CustomerNotificationEvent;
+import com.catchtable.notification.dto.NotificationType;
 import com.catchtable.waiting.entity.Waiting;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
@@ -13,12 +16,14 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 @Repository
 @RequiredArgsConstructor
 public class AlimtalkOutboxRepository {
     private final JdbcTemplate jdbc;
+    private final ApplicationEventPublisher events;
     private static final RowMapper<AlimtalkDelivery> ROW = (r, n) -> new AlimtalkDelivery(
             r.getObject("id", UUID.class), r.getLong("waiting_id"), r.getLong("member_id"),
             r.getInt("call_count"), r.getInt("recall_count"), r.getString("transport_mode"), r.getString("recipient"),
@@ -138,5 +143,23 @@ public class AlimtalkOutboxRepository {
                 UPDATE alimtalk_outbox SET status = ?, provider_message_id = ?, last_error_code = ?,
                     next_attempt_at = ?, updated_at = ? WHERE id = ?
                 """, status, messageId, error, next, now, id);
+        // 최종 실패는 점주가 직접 연락하도록 목록 갱신을 같은 트랜잭션에 기록한다. terminal 검사로 1회만 도달한다.
+        if (status.equals("FAILED")) {
+            jdbc.query("SELECT s.owner_id, s.id FROM waiting w JOIN store s ON s.id = w.store_id WHERE w.id = ?",
+                    (r, n) -> new CustomerNotificationEvent(r.getLong(1), NotificationType.WAITING_CHANGED,
+                            r.getLong(2), "호출 알림 발송에 실패했습니다."), current.waitingId())
+                    .forEach(events::publishEvent);
+        }
+    }
+
+    // 현재 호출의 마지막 알림 발송이 최종 실패한 호출 중 웨이팅
+    public Set<Long> failedCallWaitingIds(Long storeId) {
+        return Set.copyOf(jdbc.queryForList("""
+                SELECT w.id FROM waiting w
+                JOIN LATERAL (SELECT o.status FROM alimtalk_outbox o
+                    WHERE o.waiting_id = w.id AND o.call_count = w.call_count
+                    ORDER BY o.recall_count DESC LIMIT 1) latest ON TRUE
+                WHERE w.store_id = ? AND w.status = 'CALLED' AND latest.status = 'FAILED'
+                """, Long.class, storeId));
     }
 }
