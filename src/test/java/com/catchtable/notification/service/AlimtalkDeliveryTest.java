@@ -422,6 +422,33 @@ class AlimtalkDeliveryTest {
     }
 
     @Test
+    void finalFailureIsShownToOwnerOnceUntilANewNoticeIsInProgress() {
+        var delivery = call();
+        assertThat(service.getWaitings(owner.getId(), store.getId())).singleElement()
+                .satisfies(row -> {
+                    assertThat(row.callNoticeFailed()).isFalse();
+                    assertThat(row.customerPhone()).isNull();
+                });
+        jdbc.update("DELETE FROM notification_job WHERE store_id = ?", store.getId());
+        var failure = new Result(Outcome.PERMANENT_FAILURE, null, "SOLAPI_3105");
+        when(gateway.send(any())).thenReturn(failure);
+        dispatcher.poll();
+        assertThat(latest(delivery).status()).isEqualTo("FAILED");
+        outbox.recordResult(delivery.id(), 1, failure, OffsetDateTime.now(clock));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notification_job WHERE kind = 'REFRESH' AND store_id = ?",
+                Integer.class, store.getId())).isEqualTo(1);
+        assertThat(service.getWaitings(owner.getId(), store.getId())).singleElement()
+                .satisfies(row -> {
+                    assertThat(row.callNoticeFailed()).isTrue();
+                    assertThat(row.customerPhone()).isEqualTo("010-0000-0002");
+                });
+        clock.set(START.plusSeconds(10));
+        service.recallWaiting(owner.getId(), waiting.getId());
+        assertThat(service.getWaitings(owner.getId(), store.getId())).singleElement()
+                .satisfies(row -> assertThat(row.callNoticeFailed()).isFalse());
+    }
+
+    @Test
     void simulationRowsCannotBeDispatchedThroughSolapiMode() {
         var delivery = call();
         jdbc.update("UPDATE alimtalk_outbox SET transport_mode = 'simulation' WHERE id = ?", delivery.id());
