@@ -1,0 +1,918 @@
+{
+  "uid": "catchtable-biz-customer",
+  "title": "비즈니스 4 고객과 프로모션",
+  "description": "행사를 어디에, 누구에게, 언제 할지 정한다. 효과는 주석으로 표시한 행사 기간의 전후를 비교한다. 가격대는 메뉴 가격 중앙값 기준(1만 5천 원 미만 저가, 4만 원 미만 중가, 그 이상 고가). 숫자는 선택한 기간 기준이고, 비교는 직전 같은 길이 기간이다. 정의: docs/business-metrics.md",
+  "tags": [
+    "catchtable",
+    "비즈니스"
+  ],
+  "timezone": "Asia/Seoul",
+  "editable": true,
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timepicker": {},
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "행사 기간과 기능 배포일",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "links": [
+    {
+      "title": "비즈니스 대시보드",
+      "type": "dashboards",
+      "tags": [
+        "비즈니스"
+      ],
+      "asDropdown": true,
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "어디에",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "가격대별 예약 비중과 고객 수",
+      "description": "고객이 주로 쓰는 가격대 매장에 행사를 지원한다.",
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "minWidth": 50
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH tier AS (\n  SELECT s.id AS store_id,\n         CASE WHEN m.med IS NULL THEN '미분류' WHEN m.med < 15000 THEN '저가'\n              WHEN m.med < 40000 THEN '중가' ELSE '고가' END AS tier\n  FROM store s\n  LEFT JOIN (SELECT store_id, percentile_cont(0.5) WITHIN GROUP (ORDER BY price) AS med\n             FROM menu GROUP BY store_id) m ON m.store_id = s.id\n  WHERE s.owner_id IS NOT NULL),\nr AS (SELECT r.member_id, t.tier FROM reservation r JOIN tier t ON t.store_id = r.store_id WHERE $__timeFilter(r.confirmed_at))\nSELECT b.tier AS \"가격대\", count(r.member_id) AS \"확정 예약\", round(100.0 * count(r.member_id) / NULLIF(sum(count(r.member_id)) OVER (), 0), 1) AS \"비중 %\", count(DISTINCT r.member_id) AS \"고객 수\"\nFROM (VALUES (1, '저가'), (2, '중가'), (3, '고가'), (4, '미분류')) b(n, tier) LEFT JOIN r ON r.tier = b.tier\nGROUP BY b.n, b.tier ORDER BY b.n"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "bargauge",
+      "title": "가격대별 결제 전환율",
+      "description": "예약금 선점 중 결제 승인까지 간 비율. 나쁨: 가격대 사이 차이 10%p 초과. 개선: 예약금 지원 행사.",
+      "gridPos": {
+        "x": 8,
+        "y": 1,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percent",
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "minVizHeight": 16,
+        "maxVizHeight": 28,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 22
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH tier AS (\n  SELECT s.id AS store_id,\n         CASE WHEN m.med IS NULL THEN '미분류' WHEN m.med < 15000 THEN '저가'\n              WHEN m.med < 40000 THEN '중가' ELSE '고가' END AS tier\n  FROM store s\n  LEFT JOIN (SELECT store_id, percentile_cont(0.5) WITHIN GROUP (ORDER BY price) AS med\n             FROM menu GROUP BY store_id) m ON m.store_id = s.id\n  WHERE s.owner_id IS NOT NULL),\nh AS (SELECT r.confirmed_at, t.tier FROM reservation r JOIN tier t ON t.store_id = r.store_id WHERE r.deposit_amount_snapshot > 0 AND $__timeFilter(r.created_at))\nSELECT b.tier AS \"가격대\", round(100.0 * count(h.confirmed_at) / NULLIF(count(h.tier), 0), 1) AS \"결제 전환율\"\nFROM (VALUES (1, '저가'), (2, '중가'), (3, '고가'), (4, '미분류')) b(n, tier) LEFT JOIN h ON h.tier = b.tier GROUP BY b.n, b.tier ORDER BY b.n"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "bargauge",
+      "title": "가격대별 매장당 확정 예약",
+      "description": "매장 수에 비해 예약이 적은 가격대를 띄우는 행사 근거.",
+      "gridPos": {
+        "x": 16,
+        "y": 1,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "locale"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "minVizHeight": 16,
+        "maxVizHeight": 28,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 22
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH tier AS (\n  SELECT s.id AS store_id,\n         CASE WHEN m.med IS NULL THEN '미분류' WHEN m.med < 15000 THEN '저가'\n              WHEN m.med < 40000 THEN '중가' ELSE '고가' END AS tier\n  FROM store s\n  LEFT JOIN (SELECT store_id, percentile_cont(0.5) WITHIN GROUP (ORDER BY price) AS med\n             FROM menu GROUP BY store_id) m ON m.store_id = s.id\n  WHERE s.owner_id IS NOT NULL)\nSELECT b.tier AS \"가격대\", round(count(r.id)::numeric / NULLIF(count(DISTINCT t.store_id), 0), 1) AS \"매장당 확정 예약\"\nFROM (VALUES (1, '저가'), (2, '중가'), (3, '고가'), (4, '미분류')) b(n, tier) LEFT JOIN tier t ON t.tier = b.tier\nLEFT JOIN reservation r ON r.store_id = t.store_id AND $__timeFilter(r.confirmed_at)\nGROUP BY b.n, b.tier ORDER BY b.n"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "row",
+      "title": "누구에게",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "재예약률 (월별)",
+      "description": "방문 완료 후 30일 안에 어느 매장이든 다시 예약한 고객 비율. 방문 후 30일이 지난 건만. 나쁨: 3%p 넘게 하락. 개선: 다시 예약하기 버튼, 방문 후 알림.",
+      "gridPos": {
+        "x": 0,
+        "y": 10,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "percent",
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "pointSize": 6,
+            "showPoints": "always",
+            "spanNulls": true,
+            "fillOpacity": 10,
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH v AS (SELECT r.member_id, r.reservation_start_at AS visited, EXISTS (SELECT 1 FROM reservation n WHERE n.member_id = r.member_id AND n.confirmed_at IS NOT NULL AND n.created_at > r.reservation_start_at AND n.created_at <= r.reservation_start_at + interval '30 days') AS rebooked FROM reservation r WHERE r.status = 'COMPLETED' AND $__timeFilter(r.reservation_start_at) AND r.reservation_start_at >= ((date_trunc('month', ($__timeFrom()::timestamptz AT TIME ZONE 'Asia/Seoul') - interval '1 microsecond') + interval '1 month') AT TIME ZONE 'Asia/Seoul') AND r.reservation_start_at < now() - interval '30 days')\nSELECT date_trunc('month', visited AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul' AS time, round(100.0 * count(DISTINCT member_id) FILTER (WHERE rebooked) / count(DISTINCT member_id), 1) AS \"재예약률\" FROM v GROUP BY 1 ORDER BY 1"
+        }
+      ],
+      "timeFrom": "6M"
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "휴면 고객",
+      "description": "마지막 예약이나 웨이팅 뒤 60일 넘게 이용이 없는 고객 수(기간 끝 기준). 나쁨: 10% 넘게 증가. 개선: 재방문 행사 대상 선정.",
+      "gridPos": {
+        "x": 12,
+        "y": 10,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "locale"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "직전 기간 대비.*"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 10
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "horizontal"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH q AS (SELECT $__timeFrom()::timestamptz AS f, $__timeTo()::timestamptz AS t),\ncur AS (SELECT count(*)::numeric AS v FROM (SELECT member_id, max(at) AS last FROM (SELECT member_id, created_at AS at FROM reservation UNION ALL SELECT member_id, created_at FROM waiting) a, q WHERE a.at < q.t GROUP BY member_id) l, q WHERE l.last < q.t - interval '60 days'),\nprev AS (SELECT count(*)::numeric AS v FROM (SELECT member_id, max(at) AS last FROM (SELECT member_id, created_at AS at FROM reservation UNION ALL SELECT member_id, created_at FROM waiting) a, q WHERE a.at < q.f GROUP BY member_id) l, q WHERE l.last < q.f - interval '60 days')\nSELECT cur.v AS \"이번 기간\", round(100.0 * (cur.v - prev.v) / NULLIF(prev.v, 0), 1) AS \"직전 기간 대비 %\" FROM cur, prev"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "row",
+      "title": "언제",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "요일과 시간대별 확정 예약 비중",
+      "description": "방문 요일과 시각별 확정 예약이 전체에서 차지하는 비중(%). 진할수록 몰린다. 개선: 빈 시간대 할인 행사.",
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 24,
+        "h": 10
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "minWidth": 50
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*시"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "transparent",
+                      "value": null
+                    },
+                    {
+                      "color": "dark-blue",
+                      "value": 0.5
+                    },
+                    {
+                      "color": "blue",
+                      "value": 1.5
+                    },
+                    {
+                      "color": "light-blue",
+                      "value": 2.5
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH r AS (SELECT extract(isodow FROM reservation_start_at AT TIME ZONE 'Asia/Seoul')::int AS dow, extract(hour FROM reservation_start_at AT TIME ZONE 'Asia/Seoul')::int AS h FROM reservation WHERE confirmed_at IS NOT NULL AND $__timeFilter(reservation_start_at))\nSELECT d.label AS \"요일\", round(100.0 * count(r.h) FILTER (WHERE r.h = 11) / NULLIF((SELECT count(*) FROM r), 0), 1) AS \"11시\", round(100.0 * count(r.h) FILTER (WHERE r.h = 12) / NULLIF((SELECT count(*) FROM r), 0), 1) AS \"12시\", round(100.0 * count(r.h) FILTER (WHERE r.h = 13) / NULLIF((SELECT count(*) FROM r), 0), 1) AS \"13시\", round(100.0 * count(r.h) FILTER (WHERE r.h = 14) / NULLIF((SELECT count(*) FROM r), 0), 1) AS \"14시\", round(100.0 * count(r.h) FILTER (WHERE r.h = 15) / NULLIF((SELECT count(*) FROM r), 0), 1) AS \"15시\", round(100.0 * count(r.h) FILTER (WHERE r.h = 16) / NULLIF((SELECT count(*) FROM r), 0), 1) AS \"16시\", round(100.0 * count(r.h) FILTER (WHERE r.h = 17) / NULLIF((SELECT count(*) FROM r), 0), 1) AS \"17시\", round(100.0 * count(r.h) FILTER (WHERE r.h = 18) / NULLIF((SELECT count(*) FROM r), 0), 1) AS \"18시\", round(100.0 * count(r.h) FILTER (WHERE r.h = 19) / NULLIF((SELECT count(*) FROM r), 0), 1) AS \"19시\", round(100.0 * count(r.h) FILTER (WHERE r.h = 20) / NULLIF((SELECT count(*) FROM r), 0), 1) AS \"20시\", round(100.0 * count(r.h) FILTER (WHERE r.h = 21) / NULLIF((SELECT count(*) FROM r), 0), 1) AS \"21시\"\nFROM (VALUES (1, '월'), (2, '화'), (3, '수'), (4, '목'), (5, '금'), (6, '토'), (7, '일')) d(n, label)\nLEFT JOIN r ON r.dow = d.n\nGROUP BY d.n, d.label ORDER BY d.n"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "bargauge",
+      "title": "예약 리드타임",
+      "description": "예약 요청부터 방문까지 걸린 일수. 개선: 행사 공지와 알림 시점.",
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 24,
+        "h": 6
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "locale"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "minVizHeight": 16,
+        "maxVizHeight": 28,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 22
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT b.label AS \"예약 시점\", count(x.n) AS \"건수\"\nFROM (VALUES (1, '당일'), (2, '1~2일 전'), (3, '3~6일 전'), (4, '7일 이상 전')) b(n, label)\nLEFT JOIN (SELECT CASE WHEN d = 0 THEN 1 WHEN d <= 2 THEN 2 WHEN d <= 6 THEN 3 ELSE 4 END AS n FROM (SELECT (reservation_start_at AT TIME ZONE 'Asia/Seoul')::date - (created_at AT TIME ZONE 'Asia/Seoul')::date AS d FROM reservation WHERE confirmed_at IS NOT NULL AND $__timeFilter(created_at)) y) x ON x.n = b.n\nGROUP BY b.n, b.label ORDER BY b.n"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "검색",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 35,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "검색 0건 비율",
+      "description": "조건 없는 키워드 검색 중 첫 페이지 결과가 0건인 비율. 나쁨: 10% 초과. 먼저 확인: 0건 검색어 상위 10개. 개선: 동의어와 오타 보정.",
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 6,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 10
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percent",
+          "decimals": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "직전 기간 대비.*"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "horizontal"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH q AS (SELECT $__timeFrom()::timestamptz AS f, $__timeTo()::timestamptz AS t),\ncur AS (SELECT round(100.0 * count(*) FILTER (WHERE result_count = 0) / NULLIF(count(*), 0), 1) AS v FROM store_search_log, q WHERE NOT filtered AND searched_at >= q.f AND searched_at < q.t),\nprev AS (SELECT round(100.0 * count(*) FILTER (WHERE result_count = 0) / NULLIF(count(*), 0), 1) AS v FROM store_search_log, q WHERE NOT filtered AND searched_at >= q.f - (q.t - q.f) AND searched_at < q.f)\nSELECT cur.v AS \"이번 기간\", round(cur.v - prev.v, 1) AS \"직전 기간 대비 %p\" FROM cur, prev"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "검색 0건 비율 (일별)",
+      "description": "동의어를 추가한 날은 주석으로 표시해 전후를 비교한다.",
+      "gridPos": {
+        "x": 6,
+        "y": 36,
+        "w": 10,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 10
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "percent",
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "pointSize": 6,
+            "showPoints": "always",
+            "spanNulls": true,
+            "fillOpacity": 10,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('day', searched_at AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul' AS time, round(100.0 * count(*) FILTER (WHERE result_count = 0) / count(*), 1) AS \"검색 0건 비율\" FROM store_search_log WHERE NOT filtered AND $__timeFilter(searched_at) GROUP BY 1 ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "table",
+      "title": "0건 검색어 상위 10개",
+      "description": "결과가 0건인 검색어. 개선: src/main/resources/opensearch/synonyms.txt에 동의어 추가 후 재색인.",
+      "gridPos": {
+        "x": 16,
+        "y": 36,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "minWidth": 50
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT lower(keyword) AS \"검색어\", count(*) AS \"횟수\" FROM store_search_log WHERE NOT filtered AND result_count = 0 AND $__timeFilter(searched_at) GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 10"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "row",
+      "title": "활성 매장",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 16,
+      "type": "table",
+      "title": "예약과 웨이팅이 0건인 입점 매장",
+      "description": "활성 매장 비율이 낮을 때 먼저 본다. 개선: 검색과 추천 노출, 점주용 통계.",
+      "gridPos": {
+        "x": 0,
+        "y": 45,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "minWidth": 50
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH tier AS (\n  SELECT s.id AS store_id,\n         CASE WHEN m.med IS NULL THEN '미분류' WHEN m.med < 15000 THEN '저가'\n              WHEN m.med < 40000 THEN '중가' ELSE '고가' END AS tier\n  FROM store s\n  LEFT JOIN (SELECT store_id, percentile_cont(0.5) WITHIN GROUP (ORDER BY price) AS med\n             FROM menu GROUP BY store_id) m ON m.store_id = s.id\n  WHERE s.owner_id IS NOT NULL)\nSELECT s.name AS \"매장\", CASE s.category WHEN 'KOREAN' THEN '한식' WHEN 'JAPANESE' THEN '일식' WHEN 'CHINESE' THEN '중식' WHEN 'WESTERN' THEN '양식' WHEN 'CAFE' THEN '카페' WHEN 'BAR' THEN '주점' ELSE '기타' END AS \"카테고리\", t.tier AS \"가격대\", split_part(s.address, ' ', 1) || ' ' || split_part(s.address, ' ', 2) AS \"지역\"\nFROM store s JOIN tier t ON t.store_id = s.id\nWHERE NOT EXISTS (SELECT 1 FROM reservation r WHERE r.store_id = s.id AND $__timeFilter(r.confirmed_at))\n  AND NOT EXISTS (SELECT 1 FROM waiting w WHERE w.store_id = s.id AND $__timeFilter(w.created_at))\nORDER BY 2, 1 LIMIT 100"
+        }
+      ]
+    }
+  ]
+}
