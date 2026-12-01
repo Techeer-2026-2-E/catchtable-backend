@@ -594,7 +594,7 @@
       "id": 9,
       "type": "stat",
       "title": "노쇼율",
-      "description": "노쇼 ÷ (방문 완료 + 노쇼). 방문일이 지난 예약만. 나쁨: 예약금 없는 예약 10%, 있는 예약 3% (비즈니스 2에서 나눠 본다). 먼저 확인: 예약금과 노쇼의 관계, 노쇼 미처리 예약.",
+      "description": "노쇼 ÷ (방문 완료 + 노쇼). 방문일이 지난 예약만. 예약금 유무를 합친 값이라 색으로 판정하지 않는다. 기준(예약금 없는 예약 10%, 있는 예약 3%)은 비즈니스 2에서 나눠 본다. 먼저 확인: 예약금과 노쇼의 관계, 노쇼 미처리 예약.",
       "gridPos": {
         "x": 12,
         "y": 7,
@@ -611,12 +611,8 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "blue",
                 "value": null
-              },
-              {
-                "color": "red",
-                "value": 10
               }
             ]
           },
@@ -938,7 +934,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT date_trunc('month', first_seen_at AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul' AS time, count(DISTINCT member_id) AS \"접속 고객\" FROM member_daily_visit WHERE $__timeFilter(first_seen_at) AND first_seen_at < (date_trunc('month', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul') GROUP BY 1 ORDER BY 1"
+          "rawSql": "SELECT date_trunc('month', first_seen_at AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul' AS time, count(DISTINCT member_id) AS \"접속 고객\" FROM member_daily_visit WHERE $__timeFilter(first_seen_at) AND first_seen_at >= ((date_trunc('month', ($__timeFrom()::timestamptz AT TIME ZONE 'Asia/Seoul') - interval '1 microsecond') + interval '1 month') AT TIME ZONE 'Asia/Seoul') AND first_seen_at < (date_trunc('month', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul') GROUP BY 1 ORDER BY 1"
         }
       ],
       "timeFrom": "6M"
@@ -1008,7 +1004,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT date_trunc('month', confirmed_at AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul' AS time, '확정 예약' AS metric, count(*) AS value FROM reservation WHERE $__timeFilter(confirmed_at) AND confirmed_at < (date_trunc('month', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul') GROUP BY 1\nUNION ALL\nSELECT date_trunc('month', approved_at AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul', '결제 승인', count(*) FROM payment WHERE status IN ('DONE', 'PARTIAL_REFUNDED', 'REFUNDED') AND $__timeFilter(approved_at) AND approved_at < (date_trunc('month', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul') GROUP BY 1\nUNION ALL\nSELECT date_trunc('month', reservation_start_at AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul', '방문 완료', count(*) FROM reservation WHERE status = 'COMPLETED' AND $__timeFilter(reservation_start_at) AND reservation_start_at < (date_trunc('month', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul') GROUP BY 1\nORDER BY 1"
+          "rawSql": "SELECT date_trunc('month', confirmed_at AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul' AS time, '확정 예약' AS metric, count(*) AS value FROM reservation WHERE $__timeFilter(confirmed_at) AND confirmed_at >= ((date_trunc('month', ($__timeFrom()::timestamptz AT TIME ZONE 'Asia/Seoul') - interval '1 microsecond') + interval '1 month') AT TIME ZONE 'Asia/Seoul') AND confirmed_at < (date_trunc('month', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul') GROUP BY 1\nUNION ALL\nSELECT date_trunc('month', approved_at AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul', '결제 승인', count(*) FROM payment WHERE status IN ('DONE', 'PARTIAL_REFUNDED', 'REFUNDED') AND $__timeFilter(approved_at) AND approved_at >= ((date_trunc('month', ($__timeFrom()::timestamptz AT TIME ZONE 'Asia/Seoul') - interval '1 microsecond') + interval '1 month') AT TIME ZONE 'Asia/Seoul') AND approved_at < (date_trunc('month', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul') GROUP BY 1\nUNION ALL\nSELECT date_trunc('month', reservation_start_at AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul', '방문 완료', count(*) FROM reservation WHERE status = 'COMPLETED' AND $__timeFilter(reservation_start_at) AND reservation_start_at >= ((date_trunc('month', ($__timeFrom()::timestamptz AT TIME ZONE 'Asia/Seoul') - interval '1 microsecond') + interval '1 month') AT TIME ZONE 'Asia/Seoul') AND reservation_start_at < (date_trunc('month', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul') GROUP BY 1\nORDER BY 1"
         }
       ],
       "timeFrom": "6M"
@@ -1079,7 +1075,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "WITH v AS (SELECT date_trunc('month', visit_date)::date AS m, member_id FROM member_daily_visit WHERE $__timeFilter(first_seen_at) AND first_seen_at < (date_trunc('month', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')),\nr AS (SELECT DISTINCT (date_trunc('month', created_at AT TIME ZONE 'Asia/Seoul'))::date AS m, member_id FROM reservation WHERE $__timeFilter(created_at))\nSELECT v.m::timestamp AT TIME ZONE 'Asia/Seoul' AS time, round(100.0 * count(DISTINCT r.member_id) / count(DISTINCT v.member_id), 1) AS \"전환율\" FROM v LEFT JOIN r ON r.m = v.m AND r.member_id = v.member_id GROUP BY 1 ORDER BY 1"
+          "rawSql": "WITH v AS (SELECT date_trunc('month', visit_date)::date AS m, member_id FROM member_daily_visit WHERE $__timeFilter(first_seen_at) AND first_seen_at >= ((date_trunc('month', ($__timeFrom()::timestamptz AT TIME ZONE 'Asia/Seoul') - interval '1 microsecond') + interval '1 month') AT TIME ZONE 'Asia/Seoul') AND first_seen_at < (date_trunc('month', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')),\nr AS (SELECT DISTINCT (date_trunc('month', created_at AT TIME ZONE 'Asia/Seoul'))::date AS m, member_id FROM reservation WHERE $__timeFilter(created_at))\nSELECT v.m::timestamp AT TIME ZONE 'Asia/Seoul' AS time, round(100.0 * count(DISTINCT r.member_id) / count(DISTINCT v.member_id), 1) AS \"전환율\" FROM v LEFT JOIN r ON r.m = v.m AND r.member_id = v.member_id GROUP BY 1 ORDER BY 1"
         }
       ],
       "timeFrom": "6M"

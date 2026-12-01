@@ -205,7 +205,7 @@ SELECT member_id, reservation_id, 'demo-' || reservation_id, '예약금', amount
        CASE WHEN entry = 'PAID' THEN created_at + interval '2 minutes' END,
        CASE WHEN refund_pct = 100 THEN amount WHEN refund_pct > 0 THEN amount * refund_pct / 100 ELSE 0 END,
        CASE WHEN entry = 'EXPIRED_FAILED' THEN (ARRAY['REJECT_CARD_COMPANY', 'EXCEED_MAX_DAILY_PAYMENT_COUNT',
-                'INVALID_CARD_EXPIRATION', 'PROVIDER_ERROR', 'NOT_AVAILABLE_PAYMENT'])[1 + (u_fail * 4.99)::int] END,
+                'INVALID_CARD_EXPIRATION', 'PROVIDER_ERROR', 'NOT_AVAILABLE_PAYMENT'])[1 + floor(u_fail * 5)::int] END,
        CASE WHEN entry = 'EXPIRED_FAILED' THEN '시연 결제 실패' END,
        created_at + interval '1 minute', now()
 FROM pay;

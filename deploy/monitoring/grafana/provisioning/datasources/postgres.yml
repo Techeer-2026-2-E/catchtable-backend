@@ -14,4 +14,5 @@ datasources:
       postgresVersion: 1600
       maxOpenConns: 4
     secureJsonData:
-      password: ${GRAFANA_DB_PASSWORD}
+      # 중괄호 형식은 암호 안의 $를 다시 풀어서 깨진다. 암호는 $이름 형식으로 쓴다
+      password: $GRAFANA_DB_PASSWORD
