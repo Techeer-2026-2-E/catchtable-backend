@@ -1,5 +1,12 @@
+server:
+  tomcat:
+    # Tomcat 연결 수(현재·최대) 지표를 내보낸다. 웨이팅 접수 비동기 설정에서는 별도 실행기를 써서 스레드 지표는 -1이다.
+    mbeanregistry:
+      enabled: true
+
 management:
   metrics:
     distribution:
       percentiles-histogram:
         http.server.requests: true
+        payment.pg.duration: true
