@@ -3,6 +3,7 @@ package com.catchtable.history.dto;
 import com.catchtable.reservation.entity.Reservation;
 import com.catchtable.reservation.entity.ReservationStatus;
 import com.catchtable.waiting.entity.Waiting;
+import com.catchtable.waiting.entity.WaitingEndReason;
 import com.catchtable.waiting.entity.WaitingStatus;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 
@@ -11,7 +12,7 @@ import java.time.OffsetDateTime;
 
 /**
  * 예약·웨이팅 내역 한 건. 유형에 해당하지 않는 필드는 null이다.
- * (예약: reservationStartAt·reservationEndAt / 웨이팅: waitingDate·waitNumber)
+ * (예약: reservationStartAt·reservationEndAt / 웨이팅: waitingDate·waitNumber·endReason)
  */
 public record HistoryItemResponse(
         HistoryType type,
@@ -25,7 +26,8 @@ public record HistoryItemResponse(
         OffsetDateTime reservationEndAt,
         LocalDate waitingDate,
         Integer waitNumber,
-        OffsetDateTime requestedAt
+        OffsetDateTime requestedAt,
+        WaitingEndReason endReason
 ) {
     public static HistoryItemResponse from(Reservation reservation, OffsetDateTime now) {
         ReservationStatus status = reservation.getStatusAt(now);
@@ -41,7 +43,8 @@ public record HistoryItemResponse(
                 reservation.getReservationEndAt(),
                 null,
                 null,
-                reservation.getRequestedAt()
+                reservation.getRequestedAt(),
+                null
         );
     }
 
@@ -58,7 +61,8 @@ public record HistoryItemResponse(
                 null,
                 waiting.getWaitingDate(),
                 waiting.getWaitNumber(),
-                waiting.getCreatedAt()
+                waiting.getCreatedAt(),
+                waiting.getEndReason()
         );
     }
 

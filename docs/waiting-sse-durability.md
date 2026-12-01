@@ -33,6 +33,7 @@
 | 점주 취소 | OWNER_CANCELED | 고객 WAITING_CANCELED, 점주 WAITING_CHANGED, QUEUE 각 1 |
 | 점주 미응답/미착석 종료 | NO_RESPONSE / NO_SHOW, 이전 상태가 진행 중일 때 | 고객 WAITING_EXPIRED, 점주 WAITING_CHANGED, QUEUE 각 1 |
 | 자동 만료 | AUTO_EXPIRED | 고객 WAITING_EXPIRED, 점주 WAITING_CHANGED, QUEUE 각 1 |
+| 미호출 자동 정리 (매일 06:00, 지난 접수일의 `WAITING`) | UNATTENDED_EXPIRED | 없음. 지난 날짜 대기열이라 갱신할 화면이 없다 |
 
 같은 상태의 멱등 재요청과 종료 사유 정정만으로 추가 SSE를 만들지 않는 기존 의미를 유지한다. 동일 업무 사건의 여러 listener는 `eventKey + direct:type:member:target` 또는 `eventKey + queue:store` 고유 키로 합쳐진다. 원인 참조가 없는 내부 직접 이벤트에는 생성 시 UUID가 부여되어 같은 이벤트 객체를 다시 저장해도 한 root다. 새 객체/새 업무는 새 사건이다.
 
