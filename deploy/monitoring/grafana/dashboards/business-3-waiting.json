@@ -1,0 +1,626 @@
+{
+  "uid": "catchtable-biz-waiting",
+  "title": "비즈니스 3 웨이팅",
+  "description": "웨이팅이 착석까지 이어지는지, 끊기면 왜 끊기는지 본다. 숫자는 선택한 기간 기준이고, 비교는 직전 같은 길이 기간이다. 정의: docs/business-metrics.md",
+  "tags": [
+    "catchtable",
+    "비즈니스"
+  ],
+  "timezone": "Asia/Seoul",
+  "editable": true,
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timepicker": {},
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "행사 기간과 기능 배포일",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "links": [
+    {
+      "title": "비즈니스 대시보드",
+      "type": "dashboards",
+      "tags": [
+        "비즈니스"
+      ],
+      "asDropdown": true,
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "착석",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "착석률",
+      "description": "착석 ÷ 신청. 지난 날짜만. 나쁨: 70% 미만. 먼저 확인: 웨이팅 결과 분포.",
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 6,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 70
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percent",
+          "decimals": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "직전 기간 대비.*"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "horizontal"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH q AS (SELECT $__timeFrom()::timestamptz AS f, $__timeTo()::timestamptz AS t),\ncur AS (SELECT round(100.0 * count(*) FILTER (WHERE status = 'SEATED') / NULLIF(count(*), 0), 1) AS v FROM waiting, q WHERE created_at >= q.f AND created_at < least(q.t, (date_trunc('day', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul'))),\nprev AS (SELECT round(100.0 * count(*) FILTER (WHERE status = 'SEATED') / NULLIF(count(*), 0), 1) AS v FROM waiting, q WHERE created_at >= q.f - (q.t - q.f) AND created_at < least(q.f, (date_trunc('day', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')))\nSELECT cur.v AS \"이번 기간\", round(cur.v - prev.v, 1) AS \"직전 기간 대비 %p\" FROM cur, prev"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "착석률 (일별)",
+      "description": "지난 날짜만. 나쁨: 70% 미만.",
+      "gridPos": {
+        "x": 6,
+        "y": 1,
+        "w": 9,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 70
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "percent",
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "pointSize": 6,
+            "showPoints": "always",
+            "spanNulls": true,
+            "fillOpacity": 10,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('day', created_at AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul' AS time, round(100.0 * count(*) FILTER (WHERE status = 'SEATED') / count(*), 1) AS \"착석률\" FROM waiting WHERE $__timeFilter(created_at) AND created_at < (date_trunc('day', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul') GROUP BY 1 ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "bargauge",
+      "title": "웨이팅 결과",
+      "description": "남은 대기는 마감까지 호출되지 않고 대기 상태로 남은 건이다. 나쁨: 남은 대기가 신청의 5% 초과, 또는 호출 미응답과 자동 만료가 합쳐서 10% 초과. 개선: 접수 마감 시각, 호출 응답 제한 시간과 재호출 정책.",
+      "gridPos": {
+        "x": 15,
+        "y": 1,
+        "w": 9,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "locale"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "minVizHeight": 16,
+        "maxVizHeight": 28,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 22
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT b.label AS \"결과\", count(w.id) AS \"건수\"\nFROM (VALUES (1, '착석'), (2, '고객 취소'), (3, '점주 취소'), (4, '호출 미응답'), (5, '노쇼'), (6, '자동 만료'), (7, '남은 대기')) b(n, label)\nLEFT JOIN (SELECT id, CASE WHEN status = 'SEATED' THEN 1 WHEN end_reason = 'CUSTOMER_CANCELED' THEN 2 WHEN end_reason = 'OWNER_CANCELED' THEN 3 WHEN end_reason = 'NO_RESPONSE' THEN 4 WHEN end_reason = 'NO_SHOW' THEN 5 WHEN end_reason = 'AUTO_EXPIRED' THEN 6 WHEN ended_at IS NULL THEN 7 END AS n FROM waiting WHERE $__timeFilter(created_at) AND created_at < (date_trunc('day', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')) w ON w.n = b.n\nGROUP BY b.n, b.label ORDER BY b.n"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "row",
+      "title": "기다린 시간",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "대기 시간 중앙값",
+      "description": "접수 → 첫 호출. 나쁨: 30분 초과. 개선: 예상 대기 시간 안내, 접수 마감 기준.",
+      "gridPos": {
+        "x": 0,
+        "y": 10,
+        "w": 6,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 30
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "m",
+          "decimals": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "직전 기간 대비.*"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "horizontal"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH c AS (SELECT waiting_id, min(occurred_at) AS called FROM waiting_event WHERE event_type = 'CALLED' AND occurred_at >= $__timeFrom()::timestamptz GROUP BY waiting_id)\nSELECT round((percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM c.called - w.created_at)) / 60)::numeric, 1) AS \"대기 시간 중앙값\" FROM waiting w JOIN c ON c.waiting_id = w.id WHERE $__timeFilter(w.created_at)"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "대기 시간 (일별 중앙값과 p90)",
+      "description": "접수 → 첫 호출(분). 나쁨: 중앙값 30분 또는 p90 60분 초과.",
+      "gridPos": {
+        "x": 6,
+        "y": 10,
+        "w": 9,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "m",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "pointSize": 6,
+            "showPoints": "always",
+            "spanNulls": true,
+            "fillOpacity": 10,
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH c AS (SELECT waiting_id, min(occurred_at) AS called FROM waiting_event WHERE event_type = 'CALLED' AND occurred_at >= $__timeFrom()::timestamptz GROUP BY waiting_id)\nSELECT date_trunc('day', w.created_at AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul' AS time, round((percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM c.called - w.created_at)) / 60)::numeric, 1) AS \"중앙값\", round((percentile_cont(0.9) WITHIN GROUP (ORDER BY extract(epoch FROM c.called - w.created_at)) / 60)::numeric, 1) AS \"p90\" FROM waiting w JOIN c ON c.waiting_id = w.id WHERE $__timeFilter(w.created_at) GROUP BY 1 ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "호출 후 응답 시간 중앙값",
+      "description": "마지막 호출 → 응답. 나쁨: 호출 응답 제한 시간(기본 10분)의 절반 초과. 먼저 확인: 알림톡과 SSE 도달률.",
+      "gridPos": {
+        "x": 15,
+        "y": 10,
+        "w": 9,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 5
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "m",
+          "decimals": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "직전 기간 대비.*"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "horizontal"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT round((percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM responded_at - called_at)) / 60)::numeric, 1) AS \"응답 시간 중앙값\" FROM waiting WHERE responded_at IS NOT NULL AND $__timeFilter(called_at)"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "bargauge",
+      "title": "기다린 시간별 고객 취소율",
+      "description": "그 구간까지 기다리던 웨이팅 중 그 구간에 고객이 취소한 비율. 분석용: 취소율이 급히 오르는 구간을 찾는다. 개선: 예상 대기 시간 안내 문구, 접수 마감 기준.",
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "catchtable-business-db"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percent",
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "minVizHeight": 16,
+        "maxVizHeight": 28,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 22
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "catchtable-business-db"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH x AS (SELECT end_reason, extract(epoch FROM coalesce(entered_at, ended_at) - created_at) / 60 AS m FROM waiting WHERE coalesce(entered_at, ended_at) IS NOT NULL AND $__timeFilter(created_at))\nSELECT b.label AS \"기다린 시간\", round(100.0 * count(*) FILTER (WHERE x.end_reason = 'CUSTOMER_CANCELED' AND x.m >= b.lo AND x.m < b.hi) / NULLIF(count(*) FILTER (WHERE x.m >= b.lo), 0), 1) AS \"고객 취소율\"\nFROM (VALUES (1, '10분까지', 0, 10), (2, '10~20분', 10, 20), (3, '20~30분', 20, 30), (4, '30분 넘게', 30, 100000)) b(n, label, lo, hi)\nCROSS JOIN x\nGROUP BY b.n, b.label ORDER BY b.n"
+        }
+      ]
+    }
+  ]
+}
