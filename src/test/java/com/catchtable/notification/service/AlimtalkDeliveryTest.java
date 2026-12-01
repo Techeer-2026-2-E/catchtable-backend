@@ -449,6 +449,17 @@ class AlimtalkDeliveryTest {
     }
 
     @Test
+    void smsReplacementReportCompletesDeliveryButOtherTypesDoNot() throws Exception {
+        var delivery = call();
+        when(gateway.send(any())).thenThrow(new IllegalStateException("lost response"));
+        dispatcher.poll();
+        webhook(report(delivery.id(), 1, "01000000002", "4000", "CTA"), secret()).andExpect(status().isOk());
+        assertThat(latest(delivery).status()).isEqualTo("UNKNOWN");
+        webhook(report(delivery.id(), 1, "01000000002", "4000", "LMS"), secret()).andExpect(status().isOk());
+        assertThat(latest(delivery).status()).isEqualTo("SENT");
+    }
+
+    @Test
     void simulationRowsCannotBeDispatchedThroughSolapiMode() {
         var delivery = call();
         jdbc.update("UPDATE alimtalk_outbox SET transport_mode = 'simulation' WHERE id = ?", delivery.id());
@@ -463,7 +474,11 @@ class AlimtalkDeliveryTest {
     }
 
     private String report(UUID id, int attempt, String recipient, String code) throws Exception {
-        return mapper.writeValueAsString(List.of(Map.of("messageId", "m1", "type", "ATA", "to", recipient,
+        return report(id, attempt, recipient, code, "ATA");
+    }
+
+    private String report(UUID id, int attempt, String recipient, String code, String type) throws Exception {
+        return mapper.writeValueAsString(List.of(Map.of("messageId", "m1", "type", type, "to", recipient,
                 "statusCode", code, "customFields", Map.of("outboxId", id.toString(), "attempt", "" + attempt))));
     }
 

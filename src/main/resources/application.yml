@@ -45,6 +45,7 @@ alimtalk:
     channel-id: ${SOLAPI_CHANNEL_ID:}
     template-id: ${SOLAPI_TEMPLATE_ID:}
     webhook-secret: ${SOLAPI_WEBHOOK_SECRET:}
+    sender-number: ${SOLAPI_SENDER_NUMBER:}
 
 # 매장 키워드 검색 엔진: postgres(기본) | opensearch. opensearch여도 장애 시 DB 검색으로 대체
 catchtable:

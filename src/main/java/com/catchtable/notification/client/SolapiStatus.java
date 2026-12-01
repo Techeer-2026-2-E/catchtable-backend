@@ -6,7 +6,13 @@ import static com.catchtable.notification.client.AlimtalkGateway.*;
 
 public final class SolapiStatus {
     private static final Set<String> TRANSIENT = Set.of("1024", "2024", "3012", "3024", "3053");
+    // SOLAPI 자동 대체 발송 후에는 같은 메시지가 SMS·LMS로 보고된다.
+    private static final Set<String> CALL_TYPES = Set.of("ATA", "SMS", "LMS");
     private SolapiStatus() { }
+
+    public static boolean isCallType(String type) {
+        return CALL_TYPES.contains(type);
+    }
 
     public static Result result(String code, String messageId) {
         if (code == null) return Result.unknown(messageId);
