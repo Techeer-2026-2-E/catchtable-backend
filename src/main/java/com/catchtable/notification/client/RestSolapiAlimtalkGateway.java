@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -35,13 +36,16 @@ public class RestSolapiAlimtalkGateway implements AlimtalkGateway {
 
     @Override
     public Result send(Request request) {
-        Map<String, Object> message = Map.of("to", request.recipient(), "type", "ATA", "country", "82",
+        String sender = properties.getSenderNumber();
+        Map<String, Object> message = new HashMap<>(Map.of("to", request.recipient(), "type", "ATA", "country", "82",
                 "customFields", Map.of("outboxId", request.id().toString(), "attempt", "" + request.attempt()),
+                // 발신번호가 있을 때만 알림톡 실패 시 SOLAPI가 문자로 대체 발송한다.
                 "kakaoOptions", Map.of("pfId", properties.getChannelId(), "templateId", properties.getTemplateId(),
-                        "disableSms", true, "variables", Map.of("#{매장명}", request.storeName(),
+                        "disableSms", sender.isBlank(), "variables", Map.of("#{매장명}", request.storeName(),
                                 "#{대기번호}", "" + request.waitNumber(), "#{입장기한}", request.expiresAt()
                                         .atZoneSameInstant(ZoneId.of("Asia/Seoul"))
-                                        .format(DateTimeFormatter.ofPattern("HH:mm")))));
+                                        .format(DateTimeFormatter.ofPattern("HH:mm"))))));
+        if (!sender.isBlank()) message.put("from", sender);
         try {
             JsonNode body = client.post().uri("/messages/v4/send-many/detail")
                     .header("Authorization", authorization()).contentType(MediaType.APPLICATION_JSON)
@@ -94,7 +98,7 @@ public class RestSolapiAlimtalkGateway implements AlimtalkGateway {
                 || !request.id().toString().equals(custom.path("outboxId").asText())
                 || !Integer.toString(request.attempt()).equals(custom.path("attempt").asText())
                 || (message.has("to") && !request.recipient().equals(message.path("to").asText()))
-                || (message.has("type") && !"ATA".equals(message.path("type").asText()))) {
+                || (message.has("type") && !SolapiStatus.isCallType(message.path("type").asText()))) {
             return Result.unknown(expectedId);
         }
         Result result = SolapiStatus.result(message.path("statusCode").asText(""), id);

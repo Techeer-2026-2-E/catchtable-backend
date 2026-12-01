@@ -84,6 +84,48 @@ class RestSolapiAlimtalkGatewayTest {
         server.verify();
     }
 
+    @Test
+    void enablesSmsFallbackOnlyWithRegisteredSender() throws Exception {
+        var properties = new SolapiProperties();
+        properties.setBaseUrl(URL);
+        properties.setApiKey("dummy-key");
+        properties.setApiSecret("dummy-secret");
+        properties.setChannelId("dummy-channel");
+        properties.setTemplateId("dummy-template");
+        properties.setSenderNumber("0200000000");
+        var builder = RestClient.builder();
+        var fallbackServer = MockRestServiceServer.bindTo(builder).build();
+        var fallbackGateway = new RestSolapiAlimtalkGateway(builder, properties, Clock.systemUTC());
+        fallbackServer.expect(requestTo(SEND))
+                .andExpect(jsonPath("$.messages[0].type").value("ATA"))
+                .andExpect(jsonPath("$.messages[0].from").value("0200000000"))
+                .andExpect(jsonPath("$.messages[0].kakaoOptions.disableSms").value(false))
+                .andRespond(withSuccess(response("2000", false), MediaType.APPLICATION_JSON));
+        assertThat(fallbackGateway.send(request).outcome()).isEqualTo(AlimtalkGateway.Outcome.ACCEPTED);
+        fallbackServer.verify();
+    }
+
+    @Test
+    void withoutSenderSmsFallbackStaysDisabled() throws Exception {
+        server.expect(requestTo(SEND))
+                .andExpect(jsonPath("$.messages[0].from").doesNotExist())
+                .andExpect(jsonPath("$.messages[0].kakaoOptions.disableSms").value(true))
+                .andRespond(withSuccess(response("2000", false), MediaType.APPLICATION_JSON));
+        gateway.send(request);
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"SMS,DELIVERED", "LMS,DELIVERED", "CTA,UNKNOWN", "MMS,UNKNOWN"})
+    void lookupAcceptsSmsReplacementOfTheSameMessage(String type, AlimtalkGateway.Outcome expected) throws Exception {
+        var replaced = message("4000");
+        replaced.put("type", type);
+        server.expect(anything()).andRespond(withSuccess(mapper.writeValueAsString(
+                Map.of("messageList", Map.of("m1", replaced))), MediaType.APPLICATION_JSON));
+        assertThat(gateway.lookup(request, "m1").outcome()).isEqualTo(expected);
+        server.verify();
+    }
+
     @ParameterizedTest
     @CsvSource({"2000,ACCEPTED", "3000,ACCEPTED", "4000,DELIVERED", "2024,RETRYABLE_FAILURE",
             "3012,RETRYABLE_FAILURE", "3024,RETRYABLE_FAILURE", "3053,RETRYABLE_FAILURE",
