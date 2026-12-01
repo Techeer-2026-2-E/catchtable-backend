@@ -42,6 +42,14 @@ public interface WaitingRepository extends JpaRepository<Waiting, Long> {
             """, nativeQuery = true)
     List<Long> findCallExpiredIds(@Param("now") OffsetDateTime now);
 
+    // 호출 없이 접수일이 지난 대기
+    @Query(value = """
+            select id from waiting
+            where status = 'WAITING' and waiting_date < :today
+            order by id
+            """, nativeQuery = true)
+    List<Long> findUnattendedIds(@Param("today") LocalDate today);
+
     // 웨이팅 행만 잠금 (매장 락 없음)
     @Query(value = "select * from waiting where id = :waitingId for update", nativeQuery = true)
     Optional<Waiting> findByIdForUpdate(@Param("waitingId") Long waitingId);
