@@ -47,6 +47,12 @@ alimtalk:
     webhook-secret: ${SOLAPI_WEBHOOK_SECRET:}
     sender-number: ${SOLAPI_SENDER_NUMBER:}
 
+# 웹 푸시 VAPID 키(P-256, base64url). 둘 중 하나라도 비면 웹 푸시를 끄고 앱은 정상 기동한다.
+webpush:
+  public-key: ${WEBPUSH_VAPID_PUBLIC_KEY:}
+  private-key: ${WEBPUSH_VAPID_PRIVATE_KEY:}
+  subject: ${WEBPUSH_VAPID_SUBJECT:mailto:admin@example.com}
+
 # 매장 키워드 검색 엔진: postgres(기본) | opensearch. opensearch여도 장애 시 DB 검색으로 대체
 catchtable:
   search:

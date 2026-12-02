@@ -44,10 +44,10 @@ public class NotificationJobSender {
 
     // NOTIFY: 저장해 둔 본문을 그대로 보냄
     public NotificationJobResult sendNotify(NotificationJob job, Runnable checkClaim) {
-        if (!settings.allows(job.getMemberId(), job.getEventType())) {
+        if (!allowsSetting(job)) {
             return NotificationJobResult.SETTING_DISABLED;
         }
-        if (job.getEventType() == NotificationType.WAITING_CALLED && isStaleCall(job)) {
+        if (job.getEventType() == NotificationType.WAITING_CALLED && activeCallExpiresAt(job).isEmpty()) {
             return NotificationJobResult.STALE_CALL;
         }
         JsonNode body = read(job.getPayload());
@@ -133,24 +133,36 @@ public class NotificationJobSender {
     // 쓰기 기한 초과·전송 풀 포화. 느린 연결은 이미 닫혔으므로 워커가 곧 다시 시도한다.
     static final class DeliveryRetry extends IllegalStateException {
         DeliveryRetry() {
-            super("SSE 전송 결과를 확정할 수 없어 작업을 재시도합니다.");
+            this("SSE 전송 결과를 확정할 수 없어 작업을 재시도합니다.");
+        }
+
+        DeliveryRetry(String message) {
+            super(message);
         }
     }
 
-    // 새 호출 차수, 상태 변경(착석·취소 등), 기한 지남이면 지난 호출
-    private boolean isStaleCall(NotificationJob job) {
+    // 고객 알림 수신 설정 (NOTIFY·PUSH 공통)
+    boolean allowsSetting(NotificationJob job) {
+        return settings.allows(job.getMemberId(), job.getEventType());
+    }
+
+    // 아직 유효한 호출이면 만료 시각. 새 호출 차수, 상태 변경(착석·취소 등), 기한 지남이면 지난 호출(empty)
+    Optional<OffsetDateTime> activeCallExpiresAt(NotificationJob job) {
         Optional<NotificationJobTargetQuery.CallState> current = targets.callState(job.getTargetId());
         if (current.isEmpty()) {
-            return true;
+            return Optional.empty();
         }
         var state = current.get();
         if (job.getCallCount() != null && job.getCallCount() != state.callCount()) {
-            return true;
+            return Optional.empty();
         }
         if (!CALL_ACTIVE.contains(state.status())) {
-            return true;
+            return Optional.empty();
         }
-        return state.callExpiresAt() == null || !state.callExpiresAt().isAfter(OffsetDateTime.now(clock));
+        if (state.callExpiresAt() == null || !state.callExpiresAt().isAfter(OffsetDateTime.now(clock))) {
+            return Optional.empty();
+        }
+        return Optional.of(state.callExpiresAt());
     }
 
     private JsonNode read(String payload) {

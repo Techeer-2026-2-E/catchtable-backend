@@ -39,6 +39,24 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
                              @Param("payload") String payload,
                              @Param("now") OffsetDateTime now);
 
+    // 웹 푸시 1건. job_key = NOTIFY 키 + ":PUSH", 같은 키면 건너뜀 (저장 1, 건너뜀 0)
+    @Transactional
+    @Modifying
+    @Query(value = """
+            insert into notification_job
+                (kind, job_key, member_id, event_type, target_id, call_count, payload, status, created_at)
+            values ('PUSH', :jobKey, :memberId, :eventType, :targetId, :callCount,
+                    cast(:payload as jsonb), 'PENDING', :now)
+            on conflict (job_key) do nothing
+            """, nativeQuery = true)
+    int insertPushIfAbsent(@Param("jobKey") String jobKey,
+                           @Param("memberId") Long memberId,
+                           @Param("eventType") String eventType,
+                           @Param("targetId") Long targetId,
+                           @Param("callCount") Integer callCount,
+                           @Param("payload") String payload,
+                           @Param("now") OffsetDateTime now);
+
     // 기존 PENDING도 업무 커밋까지 잠가 워커가 변경 전 목록을 읽지 않게 한다.
     @Transactional
     @Modifying

@@ -176,7 +176,7 @@ public class ReservationPaymentService {
                     .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_NOT_FOUND));
             OffsetDateTime now = OffsetDateTime.now(clock);
             Settlement result = settle(reservation, payment, now);
-            refundSettlement.settle(reservation, lockedPayments, now);
+            refundSettlement.settle(reservation, lockedPayments, now, true); // 재확인으로 늦게 확정
             return result;
         });
     }

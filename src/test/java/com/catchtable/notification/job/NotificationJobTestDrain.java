@@ -46,6 +46,7 @@ public final class NotificationJobTestDrain {
         Awaitility.await().atMost(TIMEOUT).pollInterval(Duration.ofMillis(20)).untilAsserted(() -> {
             worker.wake(NotificationJobKind.NOTIFY);
             worker.wake(NotificationJobKind.QUEUE); // REFRESH·QUEUE 스레드
+            worker.wake(NotificationJobKind.PUSH);
             assertThat(unfinished()).as("5초 안에 끝나지 않은 알림 작업").isZero();
         });
     }

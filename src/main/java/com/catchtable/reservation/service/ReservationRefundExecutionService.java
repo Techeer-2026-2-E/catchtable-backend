@@ -119,7 +119,7 @@ public class ReservationRefundExecutionService {
             if (!request.matches(paymentId, intent, reason, amount)) {
                 throw new BusinessException(ErrorCode.IDEMPOTENCY_CONFLICT);
             }
-            settlement.settle(reservation, lockedPayments, now());
+            settlement.settle(reservation, lockedPayments, now(), false); // 같은 요청 재시도: 그 자리에서 끝남
             return Attempt.of(request);
         }
         policy.requireNoInFlight(reservation);
@@ -138,7 +138,7 @@ public class ReservationRefundExecutionService {
         if (preview.refundableAmount() == 0 && intent != ReservationRefundIntent.PAYMENT_ONLY) {
             if (intent == ReservationRefundIntent.OWNER_CANCEL) reservation.cancelByOwner(now, reason);
             else reservation.cancelByCustomer(now);
-            settlement.canceled(reservation);
+            settlement.canceled(reservation, false); // 환불 0원: 그 자리에서 끝남
             return null;
         }
         Payment payment = lockedPayments.stream().filter(p -> p.getId().equals(preview.paymentId())).findFirst()
@@ -163,7 +163,7 @@ public class ReservationRefundExecutionService {
     private void finish(Long reservationId) {
         transactions.executeWithoutResult(tx -> {
             Reservation reservation = reservations.findByIdForUpdate(reservationId).orElseThrow();
-            settlement.settle(reservation, payments.findAllByReservationIdForUpdate(reservationId), now());
+            settlement.settle(reservation, payments.findAllByReservationIdForUpdate(reservationId), now(), false); // 같은 요청 안에서 환불 끝남
         });
     }
 
