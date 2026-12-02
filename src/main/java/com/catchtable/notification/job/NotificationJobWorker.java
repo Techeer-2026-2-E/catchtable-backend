@@ -18,7 +18,8 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-// NOTIFY와 REFRESH·QUEUE를 독립적으로 가져오고, 실제 연결 쓰기는 전용 풀에서 수행한다.
+// NOTIFY, REFRESH·QUEUE, PUSH를 독립적으로 가져오고, 실제 연결 쓰기는 전용 풀에서 수행한다.
+// PUSH는 외부 HTTP 호출이라 따로 둬서 SSE를 늦추지 않는다.
 // 커밋 직후 신호(wake)로 바로 처리하고, 1초마다 안전망으로 한 번 더 확인한다.
 @Slf4j
 @Component
@@ -32,28 +33,38 @@ public class NotificationJobWorker {
 
     private final NotificationJobProcessor processor;
     private final NotificationJobSender sender;
+    private final PushJobSender pushSender;
     private final Clock clock;
 
     private final Lane notifyLane;
     private final Lane fanoutLane;
+    private final Lane pushLane;
     private final boolean safetyNetEnabled;
     private final Semaphore notifySlots = new Semaphore(NOTIFY_CONCURRENCY);
     private final ExecutorService notifyDeliveries = Executors.newThreadPerTaskExecutor(
             Thread.ofVirtual().name("notification-delivery-", 0).factory());
 
-    public NotificationJobWorker(NotificationJobProcessor processor, NotificationJobSender sender, Clock clock,
+    public NotificationJobWorker(NotificationJobProcessor processor, NotificationJobSender sender,
+                                 PushJobSender pushSender, Clock clock,
                                  @Value("${notification.job.safety-net-enabled:true}") boolean safetyNetEnabled) {
         this.processor = processor;
         this.sender = sender;
+        this.pushSender = pushSender;
         this.clock = clock;
         this.safetyNetEnabled = safetyNetEnabled;
         this.notifyLane = new Lane("notification-notify", Set.of(NotificationJobKind.NOTIFY));
         this.fanoutLane = new Lane("notification-fanout", Set.of(NotificationJobKind.REFRESH, NotificationJobKind.QUEUE));
+        // 같은 회원 PUSH끼리 순서를 맞추지 않는다 (가져오기 쿼리의 순서 조건이 PUSH에 걸리지 않음)
+        this.pushLane = new Lane("notification-push", Set.of(NotificationJobKind.PUSH));
     }
 
     // 커밋 직후 호출 (요청 스레드). 표시만 하고 바로 돌아간다
     public void wake(NotificationJobKind kind) {
-        (kind == NotificationJobKind.NOTIFY ? notifyLane : fanoutLane).wake();
+        switch (kind) {
+            case NOTIFY -> notifyLane.wake();
+            case REFRESH, QUEUE -> fanoutLane.wake();
+            case PUSH -> pushLane.wake();
+        }
     }
 
     // 안전망: 신호가 빠졌거나 재시작 전에 남은 작업, 멈춘 작업을 1초 안에 처리
@@ -64,6 +75,7 @@ public class NotificationJobWorker {
         }
         notifyLane.wake();
         fanoutLane.wake();
+        pushLane.wake();
     }
 
     // 끝난 지 7일 지난 작업 정리
@@ -79,6 +91,7 @@ public class NotificationJobWorker {
     public void shutdown() {
         notifyLane.executor.shutdownNow();
         fanoutLane.executor.shutdownNow();
+        pushLane.executor.shutdownNow();
         notifyDeliveries.shutdownNow();
     }
 
@@ -96,6 +109,7 @@ public class NotificationJobWorker {
                     var result = sender.sendQueue(job, checkClaim);
                     processor.completeFanout(job.getId(), job.getAttemptCount(), result.recipients(), result.sentCount());
                 }
+                case PUSH -> processor.complete(job.getId(), job.getAttemptCount(), pushSender.send(job, checkClaim));
             }
         } catch (NotificationJobSender.DeliveryRetry e) {
             // 같은 매장·회원의 다음 작업이 30초 lease 동안 막히지 않게 현재 시도의 lease만 줄인다.

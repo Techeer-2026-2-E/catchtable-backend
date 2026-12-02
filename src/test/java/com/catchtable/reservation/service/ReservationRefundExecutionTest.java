@@ -2,6 +2,8 @@ package com.catchtable.reservation.service;
 
 import com.catchtable.global.exception.BusinessException;
 import com.catchtable.global.exception.ErrorCode;
+import com.catchtable.notification.dto.CustomerNotificationEvent;
+import com.catchtable.notification.dto.NotificationType;
 import com.catchtable.notification.job.NotificationJobTestDrain;
 import com.catchtable.notification.job.NotificationJobWorker;
 import com.catchtable.notification.repository.SseEmitterRepository;
@@ -30,6 +32,8 @@ import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -52,6 +56,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Import(ReservationRefundExecutionTest.ClockFixture.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@RecordApplicationEvents
 class ReservationRefundExecutionTest {
     static final OffsetDateTime NOW = OffsetDateTime.parse("2030-01-20T12:00:00+09:00");
     static final OffsetDateTime START = NOW.plusHours(6);
@@ -66,6 +71,7 @@ class ReservationRefundExecutionTest {
     @Autowired PlatformTransactionManager transactionManager;
     @Autowired MockMvc mvc;
     @Autowired MutableClock clock;
+    @Autowired ApplicationEvents applicationEvents;
     @MockBean TossPaymentsClient toss;
     @SpyBean PaymentRefundService common;
     @SpyBean ReservationRefundSettlementService settlement;
@@ -194,6 +200,34 @@ class ReservationRefundExecutionTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
         assertThat(requestCount()).isZero();
         verifyNoInteractions(toss);
+        assertThat(cancelPushFlags()).containsExactly(false); // 본인 즉시 취소는 푸시하지 않음
+    }
+
+    @Test
+    void zeroRefundCustomerCancellationIsNotPushed() {
+        paid("STRICT", 0, 0);
+        cancel(false, "zero");
+        assertThat(state()).isEqualTo("CANCELLED");
+        verifyNoInteractions(toss);
+        assertThat(cancelPushFlags()).containsExactly(false);
+    }
+
+    @Test
+    void immediateRefundCustomerCancellationIsNotPushed() {
+        paid("FLEXIBLE", 1, 0);
+        succeeds(10000);
+        cancel(false, "immediate");
+        assertThat(state()).isEqualTo("CANCELLED");
+        assertThat(cancelPushFlags()).containsExactly(false);
+    }
+
+    @Test
+    void ownerCancellationIsAlwaysPushed() {
+        paid("STRICT", 0, 0);
+        succeeds(10000);
+        cancel(true, "owner-push");
+        assertThat(state()).isEqualTo("CANCELLED");
+        assertThat(cancelPushFlags()).containsExactly(true);
     }
 
     @Test
@@ -486,17 +520,18 @@ class ReservationRefundExecutionTest {
         paid("FLEXIBLE", 0, 0);
         succeeds(5000);
         ReservationRefundSettlementService target = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(settlement);
-        doThrow(new IllegalStateException("정산 직전 중단")).when(target).settle(any(), anyList(), any());
+        doThrow(new IllegalStateException("정산 직전 중단")).when(target).settle(any(), anyList(), any(), anyBoolean());
         assertThatThrownBy(() -> cancel(false, "crash")).isInstanceOf(IllegalStateException.class);
         assertThat(state()).isEqualTo("CONFIRMED");
         assertThat(fenced()).isTrue();
         assertThat(jdbc.queryForObject("SELECT status FROM payment_refund WHERE payment_id = ?", String.class, paymentId))
                 .isEqualTo("COMPLETED");
-        doCallRealMethod().when(target).settle(any(), anyList(), any());
+        doCallRealMethod().when(target).settle(any(), anyList(), any(), anyBoolean());
         clock.set(NOW.plusDays(1));
         reconciler.reconcile(paymentId);
         cancel(false, "crash");
         assertThat(state()).isEqualTo("CANCELLED");
+        assertThat(cancelPushFlags()).containsExactly(true); // 재확인으로 늦게 확정된 본인 취소는 푸시
         verify(toss, times(1)).cancel(anyString(), any(), anyString(), anyString());
         verify(toss, never()).getByPaymentKey(anyString());
         awaitMemberNotifications();
@@ -598,6 +633,13 @@ class ReservationRefundExecutionTest {
         var start = jdbc.queryForObject("SELECT reservation_start_at FROM reservation WHERE id = ?", OffsetDateTime.class, id);
         return tables.countAvailable(storeId, 2, start, start.plusHours(1), NOW);
     }
+    List<Boolean> cancelPushFlags() {
+        return applicationEvents.stream(CustomerNotificationEvent.class)
+                .filter(event -> event.type() == NotificationType.RESERVATION_CANCELED)
+                .map(CustomerNotificationEvent::pushCancel)
+                .toList();
+    }
+
     String state() { return jdbc.queryForObject("SELECT status FROM reservation WHERE id = ?", String.class, id); }
     boolean fenced() { return jdbc.queryForObject("SELECT refund_in_progress FROM reservation WHERE id = ?", Boolean.class, id); }
     int requestCount() { return jdbc.queryForObject("SELECT count(*) FROM reservation_refund_request WHERE reservation_id = ?", Integer.class, id); }

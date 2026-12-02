@@ -83,7 +83,7 @@ public class NotificationJobProcessor {
             case QUEUE -> repository.existsByKindAndStoreIdAndWaitingDateAndStatus(
                     NotificationJobKind.QUEUE, job.getStoreId(), job.getWaitingDate(),
                     NotificationJobStatus.PENDING);
-            case NOTIFY -> false;
+            case NOTIFY, PUSH -> false;
         };
     }
 }

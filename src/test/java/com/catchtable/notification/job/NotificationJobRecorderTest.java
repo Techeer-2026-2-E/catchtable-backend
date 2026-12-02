@@ -125,6 +125,17 @@ class NotificationJobRecorderTest {
     }
 
     @Test
+    @DisplayName("VAPID 키가 없는 기본 설정이면 푸시 대상이어도 PUSH를 저장하지 않는다")
+    void noPushWhenVapidMissing() {
+        transactionTemplate.executeWithoutResult(status -> publisher.publishEvent(
+                new CustomerNotificationEvent(memberId, NotificationType.RESERVATION_CANCELED, 10L, "취소", true)));
+        drain();
+
+        assertThat(jdbc.queryForList("SELECT kind FROM notification_job WHERE member_id = ?", String.class, memberId))
+                .containsExactly("NOTIFY");
+    }
+
+    @Test
     void anotherMemberReceivesWhileTheFirstWriteIsPending() throws Exception {
         Long other = jdbc.queryForObject("""
                 INSERT INTO member(name,phone,user_type) VALUES ('테스트', '010-0000-0000', 'CUSTOMER') RETURNING id

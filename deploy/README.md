@@ -36,6 +36,8 @@ cp .env.example .env
 nano .env    # DB_PASSWORD를 강한 값으로, Toss 키를 받았으면 TOSS_SECRET_KEY도
 ```
 
+웹 푸시를 쓰려면 VAPID 키 쌍을 한 번 만들어 `.env`의 `WEBPUSH_VAPID_PUBLIC_KEY`·`WEBPUSH_VAPID_PRIVATE_KEY`에 넣는다(`npx web-push generate-vapid-keys`). 푸시 서비스에서 발급받는 값이 아니다. 키를 바꾸면 기존 구독이 모두 거절되므로 처음 값을 계속 쓴다. 비워 두면 웹 푸시만 꺼진다.
+
 ### 데이터 넣기 (로컬 DB 그대로 옮기기)
 
 공공데이터 매장·목 계정·데모 매장이 들어 있는 로컬 DB를 덤프해서 옮긴다. CSV 적재를 서버에서 다시 돌리지 않아도 된다.
