@@ -1,0 +1,30 @@
+# 매장 키워드 검색용 OpenSearch(nori, 동의어). 켜려면 .env의 COMPOSE_FILE 끝에 :compose.search.yml을 붙인다.
+# 켠 뒤 한 번 재색인해야 검색된다(deploy/README.md). OpenSearch가 죽으면 앱은 DB 검색으로 대체한다.
+services:
+  app:
+    environment:
+      SEARCH_ENGINE: opensearch
+      OPENSEARCH_URL: http://opensearch:9200
+      # 시작할 때 전체 재색인. 데이터를 넣은 뒤 한 번만 true로 띄운다.
+      CATCHTABLE_SEARCH_REINDEX: ${SEARCH_REINDEX:-false}
+
+  # 포트를 열지 않고 Compose 네트워크 안에서만 쓴다. 그래서 보안 플러그인은 끈다.
+  opensearch:
+    build: ../docker/opensearch
+    image: ${OPENSEARCH_IMAGE:-catchtable-opensearch}
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  opensearch-data:

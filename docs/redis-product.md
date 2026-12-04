@@ -6,7 +6,7 @@
 
 | 설정 | 동작 |
 | --- | --- |
-| `availability.cache.enabled`, `availability.cache.uri` | 기본 꺼짐. 날짜별 `GET /api/user/stores/{storeId}/availability`만 적용한다. 모든 앱의 캐시 URI와 prefix를 맞춘다. |
+| `availability.cache.enabled`, `availability.cache.uri` | 앱 기본값은 꺼짐. 배포 Compose(`deploy/`)는 2026-12-04부터 기본으로 켠다. 날짜별 `GET /api/user/stores/{storeId}/availability`만 적용한다. 모든 앱의 캐시 URI와 prefix를 맞춘다. |
 | `availability.cache.db-permits` | Redis 장애 때 동시에 DB 계산을 시작할 수 있는 앱별 대표 요청 수. 초기값 1. 초과하면 503과 재시도 간격을 반환한다. |
 | `waiting.dispatch.enabled`, `waiting.dispatch.uri`, `waiting.dispatch.sentinel-password` | 워커 기본 꺼짐. 전환 전 모든 앱에 같은 대기열 연결 정보와 워커 설정을 적용한다. 앱 기본값과 제공 구성의 Sentinel 그룹 이름은 `ct-waiting`이다. 데이터 노드와 Sentinel 인증값은 런타임 비밀로 전달한다. `/actuator/health`는 켠 Redis에 연결할 수 없거나, 워커가 꺼진 앱에서 처리되지 않은 장부 작업이 보이면 `DEGRADED`(HTTP 200)를 반환한다. |
 | `waiting_intake_policy`, `waiting_intake_day` | 매장에서 새 방식을 한 번 켜면 그날부터 이어진다. 서울 날짜가 바뀐 뒤 첫 신청이 그날의 경로와 미완료 한도를 고정한다. Redis 대기열이 중단돼도 PG 여유 안에서 신규 수락하고, 가득 차면 429를 준다. 이 동안 워커는 PG 장부에서 미완료 매장을 직접 읽어 번호를 계속 발급하고, 한산한 매장의 첫 신청도 같은 요청 안에서 번호를 받는다. 기존 표의 조회·재시도·취소는 계속 처리한다. |
