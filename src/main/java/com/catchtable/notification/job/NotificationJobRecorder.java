@@ -1,5 +1,6 @@
 package com.catchtable.notification.job;
 
+import com.catchtable.notification.config.WebPushProperties;
 import com.catchtable.notification.dto.CustomerNotificationEvent;
 import com.catchtable.notification.dto.NotificationMessage;
 import com.catchtable.notification.dto.NotificationType;
@@ -29,9 +30,10 @@ public class NotificationJobRecorder {
     private final NotificationJobRepository jobRepository;
     private final NotificationJobWorker worker;
     private final ObjectMapper objectMapper;
+    private final WebPushProperties webPushProperties;
     private final Clock clock;
 
-    // 고객 알림 6종 → NOTIFY, 점주 목록 갱신 → REFRESH
+    // 고객 알림 6종 → NOTIFY (푸시 대상이면 PUSH도), 점주 목록 갱신 → REFRESH
     @EventListener
     @Transactional(propagation = Propagation.MANDATORY)
     public void record(CustomerNotificationEvent event) {
@@ -39,15 +41,18 @@ public class NotificationJobRecorder {
         OffsetDateTime now = OffsetDateTime.now(clock);
 
         if (Notification.isInboxType(event.type())) {
+            String jobKey = jobKeyOf(event);
+            Integer callCount = callCountOf(event);
+            String payload = payloadOf(event);  // 한 번만 만들어 NOTIFY·PUSH가 같은 eventId를 쓴다
             int saved = jobRepository.insertNotifyIfAbsent(
-                    jobKeyOf(event),
-                    event.memberId(),
-                    event.type().name(),
-                    event.targetId(),
-                    callCountOf(event),
-                    payloadOf(event),
-                    now);
+                    jobKey, event.memberId(), event.type().name(), event.targetId(), callCount, payload, now);
             wakeAfterCommit(saved, NotificationJobKind.NOTIFY);
+            // 탭을 닫아도 알아야 할 알림은 웹 푸시도 보낸다 (SSE는 그대로)
+            if (isPushTarget(event) && webPushProperties.isEnabled()) {
+                int pushSaved = jobRepository.insertPushIfAbsent(
+                        jobKey + ":PUSH", event.memberId(), event.type().name(), event.targetId(), callCount, payload, now);
+                wakeAfterCommit(pushSaved, NotificationJobKind.PUSH);
+            }
             return;
         }
         if (event.type() == NotificationType.WAITING_CHANGED) {
@@ -66,6 +71,15 @@ public class NotificationJobRecorder {
         int saved = jobRepository.coalesceQueue(
                 event.storeId(), event.waitingDate(), OffsetDateTime.now(clock));
         wakeAfterCommit(saved, NotificationJobKind.QUEUE);
+    }
+
+    // 점주·시스템이 바꾼 알림만 푸시. 예약 취소는 점주 취소 또는 늦게 확정된 취소만
+    private static boolean isPushTarget(CustomerNotificationEvent event) {
+        return switch (event.type()) {
+            case WAITING_CALLED, WAITING_CANCELED, WAITING_EXPIRED, RESERVATION_CHANGED -> true;
+            case RESERVATION_CANCELED -> event.pushCancel();
+            default -> false;
+        };
     }
 
     // 업무 이벤트 키(없으면 발행 키) + 알림 종류 + 수신자. 알림함 event_key에 수신자를 붙인 것

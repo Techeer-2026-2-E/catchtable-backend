@@ -63,7 +63,7 @@ class NotificationJobAttemptTest {
         NotificationJob recorded = jobs.findById(first.getId()).orElseThrow();
         assertThat(recorded.getResult()).isEqualTo(NotificationJobResult.SENT);
         assertThat(recorded.getStatus()).isEqualTo(NotificationJobStatus.DONE);
-        if (kind != NotificationJobKind.NOTIFY) {
+        if (isFanout(kind)) {
             assertThat(recorded.getRecipients()).isEqualTo(1);
             assertThat(recorded.getSentCount()).isEqualTo(1);
         }
@@ -107,7 +107,12 @@ class NotificationJobAttemptTest {
             case NOTIFY -> jobs.insertNotifyIfAbsent("attempt-" + owner, owner, "RESERVATION_CANCELED", 1L, null, "{}", now);
             case REFRESH -> jobs.coalesceRefresh(store, now);
             case QUEUE -> jobs.coalesceQueue(store, DAY, now);
+            case PUSH -> jobs.insertPushIfAbsent("attempt-" + owner + ":PUSH", owner, "RESERVATION_CANCELED", 1L, null, "{}", now);
         }
+    }
+
+    private static boolean isFanout(NotificationJobKind kind) {
+        return kind == NotificationJobKind.REFRESH || kind == NotificationJobKind.QUEUE;
     }
 
     private NotificationJob claim(NotificationJobKind kind) {
@@ -120,11 +125,12 @@ class NotificationJobAttemptTest {
     }
 
     private void finish(NotificationJob job, boolean delivered) {
-        if (job.getKind() == NotificationJobKind.NOTIFY) {
-            processor.complete(job.getId(), job.getAttemptCount(),
+        switch (job.getKind()) {
+            case NOTIFY -> processor.complete(job.getId(), job.getAttemptCount(),
                     delivered ? NotificationJobResult.SENT : NotificationJobResult.NO_CONNECTION);
-        } else {
-            processor.completeFanout(job.getId(), job.getAttemptCount(), 1, delivered ? 1 : 0);
+            case PUSH -> processor.complete(job.getId(), job.getAttemptCount(),
+                    delivered ? NotificationJobResult.SENT : NotificationJobResult.NO_SUBSCRIPTION);
+            case REFRESH, QUEUE -> processor.completeFanout(job.getId(), job.getAttemptCount(), 1, delivered ? 1 : 0);
         }
     }
 }

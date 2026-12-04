@@ -62,7 +62,7 @@ public class ReservationRefundOutboxDispatcher {
         try {
             boolean recorded=Boolean.TRUE.equals(transactions.execute(tx-> {
                 var reservation=reservations.findByIdForUpdate(attempt.reservationId()).orElseThrow();
-                settlement.settle(reservation,payments.findAllByReservationIdForUpdate(attempt.reservationId()),now());
+                settlement.settle(reservation,payments.findAllByReservationIdForUpdate(attempt.reservationId()),now(),true); // 요청 뒤 늦게 확정
                 return refunds.findByPaymentIdAndIdempotencyKey(attempt.paymentId(),attempt.key()).isPresent();
             }));
             // DELIVERED는 PG 결과 확정과 다르다. REQUESTED/UNKNOWN의 복구는 공통 재확인 대상에 남는다.

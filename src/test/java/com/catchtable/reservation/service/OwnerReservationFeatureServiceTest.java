@@ -142,7 +142,8 @@ class OwnerReservationFeatureServiceTest {
         assertThat(java.util.UUID.fromString(emitted.deliveryKey()).toString()).isEqualTo(emitted.deliveryKey());
         assertThat(notifications).containsExactly(
                 new CustomerNotificationEvent(customer.getId(), NotificationType.RESERVATION_CANCELED,
-                        reservation.getId(), "점주가 예약을 취소했습니다. 사유: 매장 사정", null, null, emitted.deliveryKey()));
+                        reservation.getId(), "점주가 예약을 취소했습니다. 사유: 매장 사정", null, null, emitted.deliveryKey(),
+                        true)); // 점주 취소는 푸시
 
         // 연결이 끊겨 알림을 놓쳐도 DB에서 최신 상태와 최초 취소 사유를 다시 읽는다.
         entityManager.clear();
