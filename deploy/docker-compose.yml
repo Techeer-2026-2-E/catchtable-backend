@@ -49,6 +49,10 @@ services:
       DB_USERNAME: ${DB_USERNAME:-catchtable}
       DB_PASSWORD: ${DB_PASSWORD}
       TOSS_SECRET_KEY: ${TOSS_SECRET_KEY:-}
+      # 웹 푸시 VAPID 키. 비어 있으면 웹 푸시만 꺼지고 앱은 정상 기동한다.
+      WEBPUSH_VAPID_PUBLIC_KEY: ${WEBPUSH_VAPID_PUBLIC_KEY:-}
+      WEBPUSH_VAPID_PRIVATE_KEY: ${WEBPUSH_VAPID_PRIVATE_KEY:-}
+      WEBPUSH_VAPID_SUBJECT: ${WEBPUSH_VAPID_SUBJECT:-mailto:admin@example.com}
       LOGGING_LEVEL_COM_CATCHTABLE: ${LOG_LEVEL:-INFO}
       # 개점 부하 측정에서 목표를 통과한 실행 설정이다(docs/redis-product.md).
       # 네이티브 메모리까지 제한해야 대량 접수 중 컨테이너 메모리 한도를 넘지 않는다.

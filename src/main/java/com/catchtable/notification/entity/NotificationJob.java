@@ -120,6 +120,20 @@ public class NotificationJob {
                 eventType, targetId, callCount, payload, now);
     }
 
+    // 웹 푸시 대상 고객 알림. NOTIFY와 같은 값, job_key = NOTIFY 키 + ":PUSH"
+    public static NotificationJob push(String jobKey, Long memberId, NotificationType eventType,
+                                       Long targetId, Integer callCount, String payload,
+                                       OffsetDateTime now) {
+        if (jobKey == null || memberId == null || targetId == null || payload == null) {
+            throw new IllegalArgumentException("PUSH 필수 값 누락");
+        }
+        if (!Notification.isInboxType(eventType) || eventType == NotificationType.RESERVATION_CONFIRMED) {
+            throw new IllegalArgumentException("PUSH 대상이 아님: " + eventType);
+        }
+        return new NotificationJob(NotificationJobKind.PUSH, jobKey, memberId, null, null,
+                eventType, targetId, callCount, payload, now);
+    }
+
     // 점주 대기 목록 갱신 (수신자는 보낼 때 매장 점주로 찾음)
     public static NotificationJob refresh(Long storeId, OffsetDateTime now) {
         if (storeId == null) {

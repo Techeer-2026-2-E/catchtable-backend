@@ -139,7 +139,8 @@ public class OwnerReservationService {
                 reservation.getMember().getId(),
                 NotificationType.RESERVATION_CANCELED,
                 reservation.getId(),
-                "점주가 예약을 취소했습니다. 사유: " + reservation.getCancellationReason()
+                "점주가 예약을 취소했습니다. 사유: " + reservation.getCancellationReason(),
+                true // 점주 취소는 항상 푸시
         ));
         return OwnerReservationResponse.from(reservation, OffsetDateTime.now(clock));
     }

@@ -9,16 +9,17 @@ public record CustomerNotificationEvent(
         String message,
         NotificationPayload payload,   // 부가 데이터가 없는 알림은 null
         WaitingEventReference waitingEvent, // internal correlation; NotificationMessage does not expose this
-        String deliveryKey
+        String deliveryKey,
+        boolean pushCancel  // RESERVATION_CANCELED만 사용: 점주 취소 또는 환불이 늦게 끝나 확정된 취소면 웹 푸시
 ) {
 
     public CustomerNotificationEvent withWaitingEvent(WaitingEventReference reference) {
-        return new CustomerNotificationEvent(memberId, type, targetId, message, payload, reference, deliveryKey);
+        return new CustomerNotificationEvent(memberId, type, targetId, message, payload, reference, deliveryKey, pushCancel);
     }
 
     public CustomerNotificationEvent(Long memberId, NotificationType type, Long targetId,
                                      String message, NotificationPayload payload, WaitingEventReference reference) {
-        this(memberId, type, targetId, message, payload, reference, java.util.UUID.randomUUID().toString());
+        this(memberId, type, targetId, message, payload, reference, java.util.UUID.randomUUID().toString(), false);
     }
 
     public CustomerNotificationEvent(Long memberId, NotificationType type, Long targetId,
@@ -30,5 +31,11 @@ public record CustomerNotificationEvent(
                                      String message)
     {
         this(memberId,type,targetId,message,null);
+    }
+
+    // 예약 취소 알림 (푸시 여부를 호출부가 정함)
+    public CustomerNotificationEvent(Long memberId, NotificationType type, Long targetId,
+                                     String message, boolean pushCancel) {
+        this(memberId, type, targetId, message, null, null, java.util.UUID.randomUUID().toString(), pushCancel);
     }
 }
