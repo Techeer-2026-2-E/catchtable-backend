@@ -1,6 +1,6 @@
 # EC2 배포
 
-EC2 한 대에서 백엔드·PostgreSQL 16·Redis 7을 Docker Compose로 띄운다. 프런트(Vercel)는 `/api` 요청을 이 서버의 80번 포트로 넘긴다.
+EC2 한 대에서 백엔드·PostgreSQL 16·Redis 7을 Docker Compose로 띄운다. Grafana 모니터링과 OpenSearch 키워드 검색은 `.env`에서 골라 켠다. 프런트(Vercel)는 `/api` 요청을 이 서버의 80번 포트로 넘긴다.
 
 > 로그인이 없다. `X-Member-Id` 헤더 값만으로 회원을 구분하므로 공개 주소에서는 누구나 다른 회원으로 요청할 수 있다. 시연용 데이터만 넣는다.
 
@@ -108,6 +108,39 @@ GRAFANA_DB_PASSWORD=<읽기 전용 암호>
 ```
 
 암호를 넣지 않으면 기술 지표 대시보드는 그대로 동작하고, 비즈니스 대시보드만 DB 연결 오류를 표시한다. 행사 기간이나 기능 배포일은 Grafana 그래프에서 주석으로 추가한다.
+
+#### 시연 데이터로 비즈니스 대시보드 보기
+
+시연 데이터(`scripts/business-metrics/seed_demo_data.sql`)는 이름에 demo가 들어간 빈 DB에서만 들어간다. 그래서 기존 스택에 넣지 않고 `.env`에 `DB_NAME=catchtable_demo`와 고유한 `COMPOSE_PROJECT_NAME`을 넣어 새로 띄운다. 운영·공용 DB에서는 실행하지 않는다.
+
+```bash
+docker compose up -d --build
+docker compose exec -T prometheus wget -qO- http://app:8081/actuator/health    # {"status":"UP"} 뒤에 진행 (앱이 스키마를 만든다)
+docker compose exec -T postgres psql -U catchtable -d catchtable_demo < ../scripts/business-metrics/seed_demo_data.sql
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v reader_password="$1"' _ '<읽기 전용 암호>' < monitoring/grafana-reader.sql
+```
+
+- 데이터는 실행한 시각 기준 최근 180일과 최근 1시간이다. 시연 당일에 볼륨까지 지운 새 스택(`docker compose down -v`는 이 시연용 프로젝트에서만)으로 다시 넣는다.
+- "비즈니스 5 운영 알림"의 웨이팅 신청 API p95는 DB가 아니라 실제 요청으로 그려진다. 보여 주려면 시연 전에 웨이팅 신청을 보내 둔다. 429·503 거절 수는 거절이 없으면 0이다.
+
+### Redis로 켜지는 기능과 알림톡
+
+Redis는 항상 함께 뜬다. 예약 가능 시간 조회 캐시는 기본으로 켜져 있고 최대 2초 전 값을 줄 수 있다. Redis가 끊기면 DB로 계산한다. 끄려면 `.env`에 `AVAILABILITY_CACHE_ENABLED=false`를 넣는다. 웨이팅 장부 접수는 아래처럼 매장별로 켠다. [Redis 제품 경로](../docs/redis-product.md)
+
+호출·재호출 알림톡은 기본이 모의 발송(`simulation`)이다. 외부로 보내지 않고 `alimtalk_outbox`에 결과만 남긴다. 끄려면 `ALIMTALK_ENABLED=false`를 넣는다. 실제 발송은 `ALIMTALK_MODE=solapi`와 `SOLAPI_*` 값을 모두 넣어야 하고, `SOLAPI_SENDER_NUMBER`까지 넣으면 알림톡 실패 시 문자로 대체 발송한다. 변수 설명은 [알림톡 연동 안내](../docs/frontend/feature-17-alimtalk.md)에 있다.
+
+### 키워드 검색 (OpenSearch, 선택)
+
+기본은 DB 검색(매장 이름 부분 일치)이다. 형태소 분석과 동의어("스파게티"로 파스타 매장 찾기)를 쓰려면 `.env`의 `COMPOSE_FILE` 끝에 `:compose.search.yml`을 붙인다. OpenSearch는 힙 512MB를 더 쓰므로 4GB 장비에서는 메모리를 확인한다.
+
+```bash
+docker compose up -d --build
+docker compose exec -T opensearch curl -s http://localhost:9200/_cluster/health   # status가 green 또는 yellow일 때 진행
+SEARCH_REINDEX=true docker compose up -d app    # 데이터를 넣은 뒤 한 번, 전체 재색인하며 시작
+docker compose logs app | grep 재색인            # "매장 검색 재색인 완료"
+```
+
+이후 점주의 매장·메뉴 수정은 자동으로 반영된다. SQL이나 덤프 복원으로 데이터를 바꿨으면 재색인을 다시 한다. OpenSearch가 죽어 있으면 검색은 약 1초 뒤 DB 검색으로 대체된다.
 
 ### 웨이팅 장부 접수 켜기
 
