@@ -25,3 +25,16 @@
 실제 PostgreSQL16의 합성66,000건에서 수정 전 필터500과 잘못 남은 공공 매장 결과 포함을 재현했다. 수정 후 관련5개에서 인원/날짜 단독·복합 조건, 페이징/중복/정렬/hasNext·시간 경계를 확인했다. 새 빈 DB 전체 clean build는 **484개·실패/오류/건너뜀0**, bootJar 성공이다. [작업 기록](https://github.com/Techeer-2026-2-E/catchtable-backend/blob/ed05d2f79de1d7be9ccd7b85cfc9c836696ba3f3/work-log/207-store-filter-search.md)과 정확한 source head CI를 구분한다.
 
 offset 페이징의 깊은 페이지 비용과 동시 데이터 변경에 따른 페이지 이동은 남는다. 운영 데이터 성능·실제 프런트 연동·배포를 검증한 결과가 아니다. 문서 머지는 소스 머지나 API 개선 배포 완료를 뜻하지 않는다.
+
+## 키워드 검색 — 2026-12-04
+
+`GET /api/user/stores`에 `keyword`를 함께 보낼 수 있다. 응답 형식과 `page`·`size`·`hasNext`는 위와 같고 다른 조건(category, partySize, date/time)과 함께 쓸 수 있다. 공백만 있는 값은 조건이 없는 것으로 본다.
+
+| 서버 설정 | 동작 |
+| --- | --- |
+| DB 검색 (기본) | 매장 이름에 `keyword`가 그대로 들어 있는 매장. 메뉴와 동의어는 보지 않는다 |
+| OpenSearch (`SEARCH_ENGINE=opensearch`) | 매장 이름·메뉴·주소·지역·카테고리를 형태소 단위로 찾고 동의어를 적용한다. 예: "스파게티"로 파스타 매장, "쭈꾸미"로 주꾸미 메뉴가 있는 매장. 결과 순서는 관련도순이다 |
+
+- OpenSearch에 연결할 수 없으면 서버가 DB 검색으로 대체한다. 응답은 200이고 형식도 같지만, 동의어·메뉴 검색 결과가 빠지고 응답이 약 1초 늦어진다. 화면에서 따로 처리할 것은 없다.
+- 동의어 목록은 [synonyms.txt](../../src/main/resources/opensearch/synonyms.txt)다. 점주가 매장·메뉴를 고치면 몇 초 안에 검색에 반영된다.
+- 2026-12-04 로컬 배포 구성(Compose)에서 두 설정의 결과와 OpenSearch 중단 중 대체를 실제 요청으로 확인했다. 프런트 화면은 확인하지 않았다. [점검 기록](../../work-log/2026-12-04-dev-integration-check.md), 설계는 [OpenSearch 작업 기록](../../work-log/286-opensearch-keyword-search.md)

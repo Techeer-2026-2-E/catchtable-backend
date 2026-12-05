@@ -67,9 +67,19 @@ services:
       WAITING_DISPATCH_URI: redis://redis:6379/1
       WAITING_INTAKE_BATCH_ENABLED: "true"
       WAITING_INTAKE_ASYNC_ENABLED: "true"
-      # 예약 가능 조회 캐시는 최대 2초 전 값을 줄 수 있어 기본 꺼짐이다.
-      AVAILABILITY_CACHE_ENABLED: ${AVAILABILITY_CACHE_ENABLED:-false}
+      # 예약 가능 조회 캐시. 최대 2초 전 값을 줄 수 있다. Redis가 끊기면 DB로 계산한다. 끄려면 .env에 false.
+      AVAILABILITY_CACHE_ENABLED: ${AVAILABILITY_CACHE_ENABLED:-true}
       AVAILABILITY_CACHE_URI: redis://redis:6379/0
+      # 호출 알림톡. simulation은 외부로 보내지 않고 발송 결과만 기록한다.
+      # 실제 발송은 ALIMTALK_MODE=solapi와 SOLAPI_* 값이 모두 필요하다(docs/frontend/feature-17-alimtalk.md).
+      ALIMTALK_ENABLED: ${ALIMTALK_ENABLED:-true}
+      ALIMTALK_MODE: ${ALIMTALK_MODE:-simulation}
+      SOLAPI_API_KEY: ${SOLAPI_API_KEY:-}
+      SOLAPI_API_SECRET: ${SOLAPI_API_SECRET:-}
+      SOLAPI_CHANNEL_ID: ${SOLAPI_CHANNEL_ID:-}
+      SOLAPI_TEMPLATE_ID: ${SOLAPI_TEMPLATE_ID:-}
+      SOLAPI_WEBHOOK_SECRET: ${SOLAPI_WEBHOOK_SECRET:-}
+      SOLAPI_SENDER_NUMBER: ${SOLAPI_SENDER_NUMBER:-}
       TZ: Asia/Seoul
     mem_limit: 2g
     sysctls:
