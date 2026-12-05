@@ -639,7 +639,7 @@
           "editorMode": "code",
           "legendFormat": "{{status}}",
           "range": true,
-          "expr": "sum by (status) (increase(http_server_requests_seconds_count{job=\"catchtable-backend\",uri=~\"/api/user/.*\",status=~\"429|503\"}[$__rate_interval])) or on() label_replace(0 * sum(increase(http_server_requests_seconds_count{job=\"catchtable-backend\"}[$__rate_interval])), \"status\", \"거절 없음\", \"\", \"\")"
+          "expr": "sum by (status) (increase(http_server_requests_seconds_count{job=\"catchtable-backend\",uri=~\"/api/user/.*\",status=~\"429|503\"}[$__rate_interval])) or on() label_replace(0 * sum(process_uptime_seconds{job=\"catchtable-backend\"}), \"status\", \"거절 없음\", \"\", \"\")"
         }
       ]
     }
