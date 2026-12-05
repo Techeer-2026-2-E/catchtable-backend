@@ -20,6 +20,7 @@
 | `DELETE /api/user/members/me/push-subscriptions` | `X-Member-Id`, 본문 `{"endpoint": "..."}` | `204`. 없거나 남의 구독이어도 `204` |
 
 - 구독: `registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: publicKey })` 뒤 PUT. 로그인할 때마다 PUT을 다시 불러도 된다.
+- 서버 키가 바뀔 수 있다(2026-12-06 노출된 키 교체). 기존 구독의 `subscription.options.applicationServerKey`가 위 `publicKey`와 다르면 ① 기존 endpoint로 DELETE ② `unsubscribe()` ③ 새로 구독하고 PUT 순서로 바꾼다. `unsubscribe()`만으로는 서버에 저장된 옛 구독이 지워지지 않는다. 옛 구독은 푸시 서비스가 403으로 거절하고, 서버는 403 구독을 지우지 않아 알림마다 다시 보낸다.
 - 로그아웃: 현재 브라우저 구독의 endpoint로 DELETE를 부른다(회원 유형과 관계없이 호출 가능).
 - 허용하는 푸시 서비스: FCM(Chrome), Mozilla(Firefox), Apple(Safari), Windows(Edge). 이 밖의 endpoint는 400.
 
