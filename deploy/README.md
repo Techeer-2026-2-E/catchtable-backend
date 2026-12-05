@@ -36,7 +36,7 @@ cp .env.example .env
 nano .env    # DB_PASSWORD를 강한 값으로, Toss 키를 받았으면 TOSS_SECRET_KEY도
 ```
 
-웹 푸시를 쓰려면 VAPID 키 쌍을 한 번 만들어 `.env`의 `WEBPUSH_VAPID_PUBLIC_KEY`·`WEBPUSH_VAPID_PRIVATE_KEY`에 넣는다(`npx web-push generate-vapid-keys`). 푸시 서비스에서 발급받는 값이 아니다. 비공개키는 Git·채팅에 붙이지 않고 서버 `.env`와 팀 비밀 보관처에만 둔다. 키를 바꾸면 이전 키로 만든 브라우저 구독은 푸시 서비스가 거절(403)하므로 한 번 정한 키를 계속 쓴다. 비워 두면 웹 푸시만 꺼진다.
+웹 푸시를 쓰려면 VAPID 키 쌍을 한 번 만들어 `.env`의 `WEBPUSH_VAPID_PUBLIC_KEY`·`WEBPUSH_VAPID_PRIVATE_KEY`에 넣는다. 키는 Node.js가 있는 PC에서 `npx web-push generate-vapid-keys`로 만든다(위 EC2 준비에는 Node.js가 없다). 푸시 서비스에서 발급받는 값이 아니다. 비공개키는 Git·채팅에 붙이지 않고 서버 `.env`와 팀 비밀 보관처에만 둔다. 키를 바꾸면 이전 키로 만든 브라우저 구독은 푸시 서비스가 거절(403)하므로 한 번 정한 키를 계속 쓴다. 비워 두면 웹 푸시만 꺼진다.
 
 > 2026-12-02에 이 파일의 예시로 커밋된 키 쌍은 공개 저장소에 노출됐다. 그 키는 쓰지 않는다. 이미 서버 `.env`에 넣었다면 새 키 쌍으로 바꾼다. 확인 시점(2026-12-06) 프런트 `dev`에는 구독 코드가 없어 바꿔도 끊기는 구독이 없다.
 
