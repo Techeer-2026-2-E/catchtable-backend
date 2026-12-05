@@ -114,7 +114,17 @@ GRAFANA_DB_PASSWORD=<읽기 전용 암호>
 시연 데이터(`scripts/business-metrics/seed_demo_data.sql`)는 이름에 demo가 들어간 빈 DB에서만 들어간다. 그래서 기존 스택에 넣지 않고 따로 띄운다. 운영·공용 DB에서는 실행하지 않는다.
 
 - **별도 체크아웃에서 한다.** 운영 중인 `deploy/.env`를 덮어쓰거나 시연 값을 섞지 않도록, 저장소를 다른 폴더에 받아 그 `deploy`에서 `cp .env.example .env`부터 시작한다.
-- `.env`에 `DB_NAME=catchtable_demo`, 고유한 `COMPOSE_PROJECT_NAME`, 기존 스택과 겹치지 않는 `APP_PORT`(예: `127.0.0.1:18081`)와 `GRAFANA_PORT`(예: `3001`)를 넣는다. 프로젝트 이름만 바꾸면 새 Grafana가 같은 3000 포트를 잡으려다 실패한다.
+- `.env`에 `DB_PASSWORD`와 아래 값을 넣는다. 프로젝트 이름만 바꾸면 새 Grafana가 같은 3000 포트를 잡으려다 실패하므로 포트도 따로 정한다.
+
+```dotenv
+DB_NAME=catchtable_demo
+COMPOSE_PROJECT_NAME=<고유 이름>
+APP_PORT=127.0.0.1:18081
+COMPOSE_FILE=docker-compose.yml:compose.monitoring.yml
+GRAFANA_PORT=3001
+GRAFANA_ADMIN_PASSWORD=<관리자 암호>
+GRAFANA_DB_PASSWORD=<읽기 전용 암호>
+```
 
 ```bash
 docker compose up -d --build
