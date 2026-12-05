@@ -111,17 +111,20 @@ GRAFANA_DB_PASSWORD=<읽기 전용 암호>
 
 #### 시연 데이터로 비즈니스 대시보드 보기
 
-시연 데이터(`scripts/business-metrics/seed_demo_data.sql`)는 이름에 demo가 들어간 빈 DB에서만 들어간다. 그래서 기존 스택에 넣지 않고 `.env`에 `DB_NAME=catchtable_demo`와 고유한 `COMPOSE_PROJECT_NAME`을 넣어 새로 띄운다. 운영·공용 DB에서는 실행하지 않는다.
+시연 데이터(`scripts/business-metrics/seed_demo_data.sql`)는 이름에 demo가 들어간 빈 DB에서만 들어간다. 그래서 기존 스택에 넣지 않고 따로 띄운다. 운영·공용 DB에서는 실행하지 않는다.
+
+- **별도 체크아웃에서 한다.** 운영 중인 `deploy/.env`를 덮어쓰거나 시연 값을 섞지 않도록, 저장소를 다른 폴더에 받아 그 `deploy`에서 `cp .env.example .env`부터 시작한다.
+- `.env`에 `DB_NAME=catchtable_demo`, 고유한 `COMPOSE_PROJECT_NAME`, 기존 스택과 겹치지 않는 `APP_PORT`(예: `127.0.0.1:18081`)와 `GRAFANA_PORT`(예: `3001`)를 넣는다. 프로젝트 이름만 바꾸면 새 Grafana가 같은 3000 포트를 잡으려다 실패한다.
 
 ```bash
 docker compose up -d --build
 docker compose exec -T prometheus wget -qO- http://app:8081/actuator/health    # {"status":"UP"} 뒤에 진행 (앱이 스키마를 만든다)
-docker compose exec -T postgres psql -U catchtable -d catchtable_demo < ../scripts/business-metrics/seed_demo_data.sql
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < ../scripts/business-metrics/seed_demo_data.sql
 docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v reader_password="$1"' _ '<읽기 전용 암호>' < monitoring/grafana-reader.sql
 ```
 
 - 데이터는 실행한 시각 기준 최근 180일과 최근 1시간이다. 시연 당일에 볼륨까지 지운 새 스택(`docker compose down -v`는 이 시연용 프로젝트에서만)으로 다시 넣는다.
-- "비즈니스 5 운영 알림"의 웨이팅 신청 API p95는 DB가 아니라 실제 요청으로 그려진다. 보여 주려면 시연 전에 웨이팅 신청을 보내 둔다. 429·503 거절 수는 거절이 없으면 0이다.
+- "비즈니스 5 운영 알림"의 웨이팅 신청 API p95는 DB가 아니라 실제 요청으로 그려진다. 보여 주려면 시연 전에 웨이팅 신청을 보내 둔다. 429·503 거절 수는 앱 지표가 들어오는데 거절이 없으면 0이다.
 
 ### Redis로 켜지는 기능과 알림톡
 

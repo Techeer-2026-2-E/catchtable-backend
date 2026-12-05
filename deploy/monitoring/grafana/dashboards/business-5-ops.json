@@ -507,7 +507,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "웨이팅 신청 API p95",
-      "description": "POST /api/user/waitings 응답시간 p95 (Prometheus). 최근 6시간. 신청이 없는 구간은 비어 있다.",
+      "description": "POST /api/user/waitings 응답시간 p95 (Prometheus). 최근 6시간. 신청이 없는 구간은 비어 있다. 대시보드 기간을 절대 시각으로 고르면 Grafana가 이 6시간 고정을 무시하고 고른 기간을 그린다.",
       "timeFrom": "6h",
       "gridPos": {
         "x": 8,
@@ -577,7 +577,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "429, 503 거절 수",
-      "description": "고객 API의 429와 503 응답 수 (Prometheus). 최근 6시간. 거절이 없으면 0으로 그린다. 503이 늘면 SSE 보존 한도와 접수 용량을 먼저 본다.",
+      "description": "고객 API의 429와 503 응답 수 (Prometheus). 최근 6시간. 앱 지표는 들어오는데 거절이 없으면 0, 앱 지표 수집이 끊기면 빈 패널이다. 대시보드 기간을 절대 시각으로 고르면 Grafana가 이 6시간 고정을 무시하고 고른 기간을 그린다. 503이 늘면 SSE 보존 한도와 접수 용량을 먼저 본다.",
       "timeFrom": "6h",
       "gridPos": {
         "x": 16,
@@ -639,7 +639,7 @@
           "editorMode": "code",
           "legendFormat": "{{status}}",
           "range": true,
-          "expr": "sum by (status) (increase(http_server_requests_seconds_count{job=\"catchtable-backend\",uri=~\"/api/user/.*\",status=~\"429|503\"}[$__rate_interval])) or on() label_replace(vector(0), \"status\", \"거절 없음\", \"\", \"\")"
+          "expr": "sum by (status) (increase(http_server_requests_seconds_count{job=\"catchtable-backend\",uri=~\"/api/user/.*\",status=~\"429|503\"}[$__rate_interval])) or on() label_replace(0 * sum(increase(http_server_requests_seconds_count{job=\"catchtable-backend\"}[$__rate_interval])), \"status\", \"거절 없음\", \"\", \"\")"
         }
       ]
     }
