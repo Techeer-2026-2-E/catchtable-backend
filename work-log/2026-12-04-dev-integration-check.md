@@ -131,8 +131,10 @@
 
 이 순서로 대시보드 5개가 재현됐다. 시드는 실행 시각 기준 최근 180일과 최근 1시간을 만들므로 **발표 당일에 새 빈 DB로 다시 넣어야** 최근 구간이 비지 않는다(스크립트 설명에서 추정, 날짜를 넘겨 확인하지는 않았다).
 
+**운영 중인 `deploy/.env`를 덮어쓰지 않도록 저장소를 다른 폴더에 받아 그 체크아웃에서 한다.** 같은 순서를 [배포 안내](../deploy/README.md#시연-데이터로-비즈니스-대시보드-보기)에도 옮겼다.
+
 ```bash
-cd deploy
+cd deploy                            # 별도 체크아웃의 deploy
 cp .env.example .env
 # .env에 넣을 값
 #   DB_PASSWORD=<암호>
@@ -143,11 +145,11 @@ cp .env.example .env
 #   COMPOSE_FILE=docker-compose.yml:compose.monitoring.yml
 #   GRAFANA_ADMIN_PASSWORD=<암호>
 #   GRAFANA_DB_PASSWORD=<읽기 전용 암호>
-#   GRAFANA_PORT=3001                  # 3000을 쓰고 있을 때만
+#   GRAFANA_PORT=3001                  # 기존 스택과 겹치지 않게. 겹치면 Grafana가 뜨지 않는다
 docker compose config --quiet
 docker compose up -d --build
 docker compose exec -T prometheus wget -qO- http://app:8081/actuator/health   # {"status":"UP"} 뒤에 진행
-docker compose exec -T postgres psql -U catchtable -d catchtable_demo < ../scripts/business-metrics/seed_demo_data.sql
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < ../scripts/business-metrics/seed_demo_data.sql
 docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v reader_password="$1"' _ '<읽기 전용 암호>' < monitoring/grafana-reader.sql
 ```
 
