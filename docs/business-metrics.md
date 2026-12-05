@@ -101,7 +101,7 @@
 | SSE 보존 한도 사용률 | `waiting_sse_capacity.retained_roots` ÷ 보존 한도(기본 100,000) 80% 초과 | 보존 정책. 한도를 넘으면 신규 웨이팅 업무가 503으로 막힌다([알림 전송 계약](waiting-sse-durability.md)) |
 | 알림 전송 성공률 (패널) | 끝난 고객 알림 작업(`NOTIFY`) 중 `SENT` 비율과 `NO_CONNECTION` 비중. 연결 없음이 50% 초과 | 알림함 확인 여부, 알림톡 같은 보조 수단 |
 
-웨이팅 신청 API(`POST /api/user/waitings`)의 응답시간 p95와 고객 API(`/api/user/`)의 429, 503 응답 수는 DB에 없어서 Prometheus 지표(`http_server_requests_seconds`)로 같은 대시보드에 둔다.
+웨이팅 신청 API(`POST /api/user/waitings`)의 응답시간 p95와 고객 API(`/api/user/`)의 429, 503 응답 수는 DB에 없어서 Prometheus 지표(`http_server_requests_seconds`)로 같은 대시보드에 둔다. 이 두 패널은 대시보드 기간과 관계없이 최근 6시간을 그린다. 30일 범위에서는 간격이 넓어 갓 띄운 서버의 값이 잡히지 않기 때문이다. 웨이팅 신청이 없는 구간은 p95가 비어 있다. 거절 수는 고객 API 전체의 429·503을 세므로 웨이팅 신청이 없어도 0이 아닐 수 있다. 앱 지표는 들어오는데 거절이 없으면 0, 앱 지표 수집이 끊기면 빈 패널이다. 대시보드 기간을 절대 시각으로 고르면 Grafana가 6시간 고정을 무시하고 고른 기간을 그린다.
 
 ## 새로 쌓는 데이터
 
@@ -126,7 +126,7 @@ V56 마이그레이션으로 테이블 두 개를 추가했다. 기록이 실패
 - 대시보드 5개를 `deploy/monitoring/grafana/dashboards/business-*.json`에 두었다. UID는 `catchtable-biz-overview`, `catchtable-biz-reservation`, `catchtable-biz-waiting`, `catchtable-biz-customer`, `catchtable-biz-ops`이고, 기존 기술 지표 대시보드(`catchtable-backend`)와 같은 폴더에 등록된다.
 - PostgreSQL 데이터소스(`catchtable-business-db`)는 읽기 전용 계정 `grafana_reader`로 붙는다. 계정은 `deploy/monitoring/grafana-reader.sql`로 만들고 대시보드에 필요한 열만 읽게 한다. 개인정보와 결제 키 열은 주지 않는다. 설정 방법은 [배포 안내](../deploy/README.md#grafana-모니터링)에 있다.
 - 대시보드 JSON을 고친 뒤에는 `scripts/business-metrics/check_dashboard_sql.py`로 모든 쿼리를 읽기 전용 계정으로 실행해 본다. 문법, 권한, 실행 시간을 한 번에 확인한다.
-- 시연 데이터는 `scripts/business-metrics/seed_demo_data.sql`로 넣는다. 이름에 demo가 들어간 빈 DB에서만 실행되고 최근 180일과 오늘 최근 1시간의 예약, 결제, 웨이팅, 접속, 검색 기록을 만든다.
+- 시연 데이터는 `scripts/business-metrics/seed_demo_data.sql`로 넣는다. 이름에 demo가 들어간 빈 DB에서만 실행되고 최근 180일과 오늘 최근 1시간의 예약, 결제, 웨이팅, 접속, 검색 기록을 만든다. 승인을 요청한 결제 90건 중 1건은 결과 불명을 거친 이력을 갖는다(최근 30일 기준 0.8%). 배포 Compose에 넣어 화면으로 보는 순서는 [배포 안내](../deploy/README.md#시연-데이터로-비즈니스-대시보드-보기)에 있다.
 
 ### 개선 사례: 검색 0건 검색어에 동의어 추가
 

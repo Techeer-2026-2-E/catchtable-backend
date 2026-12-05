@@ -384,6 +384,18 @@ CROSS JOIN LATERAL (SELECT CASE WHEN u < 0.09 THEN 'fixable' WHEN u < 0.13 THEN 
              ELSE (ARRAY['스시', '파스타', '한우', '라멘', '브런치', '와인바', '중식당', '삼겹살', '돈까스',
                          '오마카세', '카페', '강남', '마포'])[1 + (u * 97)::int % 13] END AS kw) k2;
 
+-- 결과 불명(TIMEOUT)을 거쳤다가 재확인으로 정리된 결제. 승인을 요청한 결제 90건 중 1건(약 1.1%)이다.
+-- 앞의 난수 순서를 바꾸지 않도록 난수 대신 결제 ID로 고른다.
+INSERT INTO payment_status_history (payment_id, previous_status, status, source, detail, created_at)
+SELECT p.id, s.previous_status,
+       CASE WHEN s.status = 'RESOLVED' THEN CASE WHEN p.status = 'FAILED' THEN 'FAILED' ELSE 'DONE' END ELSE s.status END,
+       s.source, s.detail, p.created_at + s.after
+FROM payment p
+CROSS JOIN (VALUES ('READY', 'TIMEOUT', 'TOSS_CONFIRM', '시연 승인 응답 없음', interval '1 minute'),
+                   ('TIMEOUT', 'RESOLVED', 'TOSS_QUERY', '시연 재확인으로 정리', interval '3 minutes'))
+     AS s(previous_status, status, source, detail, after)
+WHERE p.status IN ('DONE', 'PARTIAL_REFUNDED', 'REFUNDED', 'FAILED') AND p.id % 90 = 0;
+
 COMMIT;
 
 SELECT 'reservation' AS t, count(*) FROM reservation UNION ALL SELECT 'payment', count(*) FROM payment
