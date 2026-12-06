@@ -26,12 +26,14 @@ public class OpenSearchConfig {
                                              @Value("${catchtable.search.opensearch.alias:stores}") String alias,
                                              @Value("${catchtable.search.opensearch.connect-timeout:1s}") Duration connectTimeout,
                                              @Value("${catchtable.search.opensearch.read-timeout:2s}") Duration readTimeout,
-                                             @Value("${catchtable.search.opensearch.entered-store-boost:1.1}") double enteredStoreBoost) {
+                                             @Value("${catchtable.search.opensearch.entered-store-boost:1.1}") double enteredStoreBoost,
+                                             @Value("${catchtable.search.opensearch.failure-cooldown:30s}") Duration failureCooldown) {
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout(connectTimeout);
         requestFactory.setReadTimeout(readTimeout);
         RestClient client = builder.baseUrl(url).requestFactory(requestFactory).build();
-        return new StoreSearchIndex(client, mapper, alias, enteredStoreBoost, "opensearch".equals(engine));
+        return new StoreSearchIndex(client, mapper, alias, enteredStoreBoost, "opensearch".equals(engine),
+                failureCooldown);
     }
 
     @Bean
