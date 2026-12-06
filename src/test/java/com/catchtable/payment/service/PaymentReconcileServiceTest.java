@@ -1,6 +1,8 @@
 package com.catchtable.payment.service;
 
 import com.catchtable.payment.ReconcileTestClock;
+import com.catchtable.global.exception.BusinessException;
+import com.catchtable.global.exception.ErrorCode;
 
 import com.catchtable.payment.ConfirmedEventCounter;
 import com.catchtable.payment.FakeTossPaymentsClient;
@@ -257,6 +259,38 @@ class PaymentReconcileServiceTest {
         assertThat(paymentStatus(broken)).isEqualTo("TIMEOUT");
         assertThat(paymentStatus(paymentId)).isEqualTo("DONE");
         assertThat(reservationStatus(paymentId)).isEqualTo("CONFIRMED");
+    }
+
+    @Test
+    @DisplayName("같은 결제를 간격 안에 다시 sync하면 Toss를 부르지 않고, 간격이 지나면 다시 조회한다")
+    void repeatedSyncQueriesTossOncePerInterval() {
+        Long paymentId = protectedPayment("TIMEOUT", "pk-1");
+        toss.query(data.orderId(paymentId), "pk-1", "IN_PROGRESS", AMOUNT);
+
+        service.sync(customerId, paymentId);
+        clock.set(NOW.plus(PaymentReconcileService.SYNC_INTERVAL).minusSeconds(1));
+        assertThat(service.sync(customerId, paymentId).payment().status().name()).isEqualTo("TIMEOUT");
+        assertThat(toss.queries()).isEqualTo(1);
+
+        clock.set(NOW.plus(PaymentReconcileService.SYNC_INTERVAL));
+        service.sync(customerId, paymentId);
+        assertThat(toss.queries()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("남의 결제 sync는 404이고 Toss를 부르지 않으며 주인의 sync 간격도 쓰지 않는다")
+    void otherMemberSyncIsNotFound() {
+        Long paymentId = protectedPayment("TIMEOUT", "pk-1");
+        toss.query(data.orderId(paymentId), "pk-1", "IN_PROGRESS", AMOUNT);
+        Long other = member("CUSTOMER");
+
+        assertThatThrownBy(() -> service.sync(other, paymentId))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.PAYMENT_NOT_FOUND);
+        assertThat(toss.queries()).isZero();
+
+        service.sync(customerId, paymentId);
+        assertThat(toss.queries()).isEqualTo(1);
     }
 
     private Long member(String type) {
