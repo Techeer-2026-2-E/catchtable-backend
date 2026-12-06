@@ -49,7 +49,6 @@ public class StoreService {
     private final StoreOpenWindowService storeOpenWindowService;
     private final Optional<StoreSearchIndex> storeSearchIndex;   // catchtable.search.engine=opensearch일 때만 사용
 
-    private static final int MAX_KEYWORD_PAGE = 49;
     // 키워드 + 예약 조건 검색의 OpenSearch 후보 수 (이 안에서만 예약 조건으로 거름)
     static final int KEYWORD_CANDIDATE_LIMIT = 1_000;
 
@@ -131,19 +130,17 @@ public class StoreService {
         return new StoreListResponse(withStats(stores), condition.page(), condition.size(), hasNext);
     }
 
-    // 키워드 검색(카테고리·인원·날짜 함께 가능)
+    // 키워드 검색(카테고리·인원·날짜 함께 가능), 최근 실패 후 대기 중이면 DB 검색
     private boolean usesOpenSearch(StoreSearchCondition condition)
     {
         return condition.keyword() != null
-                && storeSearchIndex.filter(StoreSearchIndex::searchEnabled).isPresent();
+                && storeSearchIndex.filter(index -> index.searchEnabled() && index.searchAvailable(clock.instant()))
+                        .isPresent();
     }
 
     // OpenSearch는 id 순서만, 응답은 DB 매장으로. 장애 시 DB 키워드 검색으로 대체
     private StoreListResponse searchByKeyword(StoreSearchCondition condition)
     {
-        if (condition.page() > MAX_KEYWORD_PAGE) {
-            throw new BusinessException(ErrorCode.INVALID_INPUT);
-        }
         if (condition.partySize() != null || condition.hasDateTime()) {
             return searchByKeywordWithFilter(condition);
         }
@@ -152,6 +149,7 @@ public class StoreService {
             ids = storeSearchIndex.orElseThrow().searchIds(condition.keyword(), condition.category(),
                     condition.page() * condition.size(), condition.size() + 1);
         } catch (RestClientException e) {
+            storeSearchIndex.orElseThrow().markSearchFailed(clock.instant());
             log.warn("OpenSearch 키워드 검색 실패, DB 검색으로 대체: {}", e.toString());
             return searchWithFilter(condition);
         }
@@ -174,6 +172,7 @@ public class StoreService {
             ids = storeSearchIndex.orElseThrow().searchIds(condition.keyword(), condition.category(),
                     0, KEYWORD_CANDIDATE_LIMIT);
         } catch (RestClientException e) {
+            storeSearchIndex.orElseThrow().markSearchFailed(clock.instant());
             log.warn("OpenSearch 키워드 검색 실패, DB 검색으로 대체: {}", e.toString());
             return searchWithFilter(condition);
         }
