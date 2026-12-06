@@ -8,6 +8,8 @@ import org.springframework.http.MediaType;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -23,19 +25,33 @@ public class StoreSearchIndex {
     private final String alias;
     private final double enteredStoreBoost;
     private final boolean searchEnabled;
+    private final Duration failureCooldown;   // 검색 실패 후 DB 검색만 쓰는 시간
+    private volatile Instant lastFailureAt;
 
     public StoreSearchIndex(RestClient client, ObjectMapper mapper, String alias, double enteredStoreBoost,
-                            boolean searchEnabled) {
+                            boolean searchEnabled, Duration failureCooldown) {
         this.client = client;
         this.mapper = mapper;
         this.alias = alias;
         this.enteredStoreBoost = enteredStoreBoost;
         this.searchEnabled = searchEnabled;
+        this.failureCooldown = failureCooldown;
     }
 
     // 키워드 검색 사용 여부 (재색인만 켠 경우 false)
     public boolean searchEnabled() {
         return searchEnabled;
+    }
+
+    // 마지막 검색 실패 후 대기 시간 경과 여부
+    public boolean searchAvailable(Instant now) {
+        Instant failedAt = lastFailureAt;
+        return failedAt == null || !now.isBefore(failedAt.plus(failureCooldown));
+    }
+
+    // 검색 실패 시각 기록
+    public void markSearchFailed(Instant now) {
+        lastFailureAt = now;
     }
 
     // 관련도 → 입점 매장 가산 → id 순 매장 id 목록

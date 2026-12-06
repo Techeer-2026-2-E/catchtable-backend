@@ -63,6 +63,7 @@ catchtable:
       connect-timeout: 1s
       read-timeout: 2s
       entered-store-boost: 1.1   # 입점 매장 관련도 배수
+      failure-cooldown: 30s      # 검색 실패 후 DB 검색만 쓰는 시간
 
 management:
   endpoints:
