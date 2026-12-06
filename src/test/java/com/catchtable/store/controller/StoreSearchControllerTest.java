@@ -196,7 +196,9 @@ class StoreSearchControllerTest {
             mvc.perform(get("/api/user/stores").param(condition[0], condition[1]))
                     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_INPUT"));
         }
-        mvc.perform(get("/api/user/stores").param("partySize", "2").param("page", "2147483647").param("size", "50"))
+        mvc.perform(get("/api/user/stores").param("partySize", "2").param("page", "50"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_INPUT"));
+        mvc.perform(get("/api/user/stores").param("partySize", "2").param("page", "49").param("size", "50"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.stores", hasSize(0)))
                 .andExpect(jsonPath("$.hasNext").value(false));
         mvc.perform(get("/api/user/stores").param("page", "10"))

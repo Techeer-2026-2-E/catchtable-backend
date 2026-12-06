@@ -174,7 +174,7 @@ class StoreOpenSearchKeywordSearchTest {
         mvc.perform(get("/api/user/stores").param("keyword", "냉면").param("page", "49")).andExpect(status().isOk());
         mvc.perform(get("/api/user/stores").param("keyword", "냉면").param("page", "50"))
                 .andExpect(status().isBadRequest());
-        mvc.perform(get("/api/user/stores").param("page", "50")).andExpect(status().isOk());
+        mvc.perform(get("/api/user/stores").param("page", "50")).andExpect(status().isBadRequest());
     }
 
     @Test
