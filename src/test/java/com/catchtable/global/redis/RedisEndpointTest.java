@@ -84,6 +84,29 @@ class RedisEndpointTest {
         }
     }
 
+    @Test void aSuccessFromAnAbandonedSessionDoesNotClearANewerFailure() throws Exception {
+        String uri = "redis://" + System.getenv().getOrDefault("REDIS_HOST", "localhost") + ":"
+                + System.getenv().getOrDefault("REDIS_PORT", "6379") + "/14";
+        try (var redis = new RedisEndpoint(resources, uri, Duration.ofMillis(300), "");
+             var callers = Executors.newSingleThreadExecutor()) {
+            assertThat(ping(redis)).isEqualTo("PONG");
+            var started = new java.util.concurrent.CountDownLatch(1);
+            var release = new java.util.concurrent.CountDownLatch(1);
+            // The command completes first; its caller is only slow to return, as in the race window.
+            var slow = callers.submit(() -> redis.use(s -> {
+                String pong = s.commands().ping();
+                started.countDown();
+                try { release.await(3, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                return pong;
+            }));
+            assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
+            assertFailure(redis, s -> { throw new RedisException("boom"); }, "boom"); // drops the shared session
+            release.countDown();
+            assertThat(slow.get(3, TimeUnit.SECONDS)).isEqualTo("PONG");
+            assertThat(redis.failures()).isEqualTo(1);
+        }
+    }
+
     private static String ping(RedisEndpoint redis) {
         return redis.use(s -> s.commands().ping());
     }
