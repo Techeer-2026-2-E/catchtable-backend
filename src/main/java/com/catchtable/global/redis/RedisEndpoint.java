@@ -107,7 +107,14 @@ public final class RedisEndpoint implements AutoCloseable {
             }
             throw e;
         }
-        if (failures!=0) failures=0;
+        // Only a success on the current session resets; a stale success must not undo a newer failure.
+        if (failures!=0 && reconnect.tryLock()) {
+            try {
+                if (live!=null && live.session()==active) failures=0;
+            } finally {
+                reconnect.unlock();
+            }
+        }
         return result;
     }
 
@@ -116,6 +123,8 @@ public final class RedisEndpoint implements AutoCloseable {
         failures++;
         retryAt=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(retryDelayMillis(failures));
     }
+
+    int failures() { return failures; }
 
     static long retryDelayMillis(int failures) {
         return Math.min(MAX_RETRY_MS, FIRST_RETRY_MS << Math.min(failures-1, 4));
