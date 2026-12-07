@@ -11,6 +11,10 @@ spring:
     username: ${DB_USERNAME:catchtable}
     password: ${DB_PASSWORD:catchtable}
     driver-class-name: org.postgresql.Driver
+    hikari:
+      # 끝나지 않는 쿼리가 연결을 무기한 쥐지 않게 하는 안전망. 잠금 대기도 포함한다.
+      # 웨이팅 묶음 잠금 상한(5초)보다 충분히 길게 두어 정상 경로의 동작은 바꾸지 않는다(work-log/329-availability-fallback-guard.md).
+      connection-init-sql: SET statement_timeout = '30s'
 
   jpa:
     hibernate:
@@ -24,6 +28,9 @@ spring:
     enabled: true
     baseline-on-migrate: true
     locations: classpath:db/migration
+    # 계정을 지정하면 Boot가 Flyway 전용 연결(풀 아님)을 따로 만든다. 앱 풀의 statement_timeout이 마이그레이션에 걸리지 않는다.
+    user: ${spring.datasource.username}
+    password: ${spring.datasource.password}
 
 # Toss Payments (시크릿 키는 환경변수로만 주입)
 toss:
