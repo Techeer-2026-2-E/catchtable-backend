@@ -8,6 +8,10 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Expiry;
+import com.zaxxer.hikari.HikariDataSource;
 import org.springframework.jdbc.support.SqlArrayValue;
 import io.lettuce.core.RedisException;
 import io.lettuce.core.ScriptOutputType;
@@ -20,7 +24,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import javax.sql.DataSource;
+import java.sql.SQLException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -36,7 +43,10 @@ import java.util.concurrent.TimeoutException;
 /** Orchestrate outside JPA's transaction. Followers and over-capacity bypasses never obtain a DB connection. */
 @Service
 public class AvailabilityCache {
+    // About 26MB (measured ~100B per slot). Entries live at most 2s, so the bound only matters while keys flood an outage.
+    static final long LOCAL_SLOT_BUDGET=260_000;
     private record Query(long store,LocalDate date,int party) {}
+    private record Local(AvailabilityResponse value,Instant expiresAt) {}
     private record Flight(Query query,String versionedKey) {}
     private record Lookup(String key,String json) {}
     private record Dirty(long store,String[] scopes,UUID revision) {}
@@ -60,6 +70,9 @@ public class AvailabilityCache {
     private final Clock clock;
     private final String prefix;
     private final Semaphore bypass;
+    private final Duration bypassWait;
+    // Only DB-direct results live here, and only DB-direct reads consult it: shared Redis behaviour is unchanged.
+    private final Cache<Query,Local> local;
     private final boolean enabled;
     private volatile boolean tracking;
     private UUID connectionGeneration;
@@ -69,11 +82,35 @@ public class AvailabilityCache {
             ObjectMapper json,JdbcTemplate db,MeterRegistry metrics,Clock clock,
             @Value("${availability.cache.enabled:false}") boolean enabled,
             @Value("${availability.cache.prefix:ct:availability:}") String prefix,
-            @Value("${availability.cache.db-permits:1}") int permits) {
-        if(permits<1) throw new IllegalArgumentException("Cache bypass needs a positive permit budget");
+            @Value("${availability.cache.db-permits:0}") int permits,
+            @Value("${availability.cache.db-wait:100ms}") Duration bypassWait,
+            DataSource pool) {
+        if(permits<0) throw new IllegalArgumentException("Cache bypass permits must be 0 (derive from the pool) or positive");
+        if(bypassWait.isNegative()) throw new IllegalArgumentException("Cache bypass wait must not be negative");
         this.redis=redis;this.source=source;this.json=json;this.db=db;this.metrics=metrics;this.clock=clock;
         this.cachedJson=json.readerFor(AvailabilityResponse.class).without(DeserializationFeature.ADJUST_DATES_TO_CONTEXT_TIME_ZONE);
-        this.enabled=enabled;this.prefix=prefix;this.bypass=new Semaphore(permits);
+        this.enabled=enabled;this.prefix=prefix;
+        // Fair, so a caller that already waited is not overtaken by new arrivals and rejected at the deadline.
+        this.bypass=new Semaphore(permits>0 ? permits : derivedPermits(pool),true);
+        this.bypassWait=bypassWait;
+        this.local=Caffeine.newBuilder().executor(Runnable::run)
+                .maximumWeight(LOCAL_SLOT_BUDGET).weigher((Query q,Local v)->v.value().slots().size()+1)
+                .expireAfter(new Expiry<Query,Local>() {
+                    @Override public long expireAfterCreate(Query q,Local v,long now) {
+                        return Math.max(0,Duration.between(clock.instant(),v.expiresAt()).toNanos());
+                    }
+                    @Override public long expireAfterUpdate(Query q,Local v,long now,long left) { return expireAfterCreate(q,v,now); }
+                    @Override public long expireAfterRead(Query q,Local v,long now,long left) { return left; }
+                }).build();
+    }
+
+    // A third of the pool: the rest stays for reservation, waiting and payment writes that need it during the same outage.
+    static int derivedPermits(DataSource pool) {
+        try {
+            if(pool!=null && pool.isWrapperFor(HikariDataSource.class))
+                return Math.max(1,pool.unwrap(HikariDataSource.class).getMaximumPoolSize()/3);
+        } catch(SQLException unknown) { /* fall through */ }
+        return 1;
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -135,6 +172,13 @@ public class AvailabilityCache {
     }
 
     private AvailabilityResponse compute(Query query,String key) {
+        if(key==null) {
+            Local cached=local.getIfPresent(query);
+            if(cached!=null && clock.instant().isBefore(cached.expiresAt())) {
+                metrics.counter("availability.cache.local.hit").increment();
+                return cached.value();
+            }
+        }
         var flight=new Flight(query,key);
         var result=new CompletableFuture<AvailabilityResponse>();
         var leader=flights.putIfAbsent(flight,result);
@@ -157,9 +201,16 @@ public class AvailabilityCache {
         try {
             AvailabilityResponse value;
             if(key==null) {
-                if(!(permit=bypass.tryAcquire())) throw busy();
+                try {
+                    permit=bypass.tryAcquire(bypassWait.toNanos(),TimeUnit.NANOSECONDS);
+                } catch(InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                if(!permit) throw busy();
                 metrics.counter("availability.cache.bypass").increment();
-                value=source.getAvailability(query.store(),query.date(),query.party());
+                var day=source.cacheableDay(query.store(),query.date(),query.party(),clock.instant());
+                value=day.response();
+                if(clock.instant().isBefore(day.expiresAt())) local.put(query,new Local(value,day.expiresAt()));
             } else {
                 Instant start=clock.instant();
                 metrics.counter("availability.cache.compute").increment();

@@ -560,7 +560,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Cache Bypass / Busy",
-      "description": "캐시를 쓰지 않고 DB로 바로 간 횟수(bypass)와 계산 자리가 차서 기다린 횟수(busy)입니다.",
+      "description": "Redis를 쓸 수 없을 때의 흐름입니다. local은 앱 안의 최대 2초 사본으로 응답한 횟수, bypass는 DB로 바로 계산한 횟수, busy는 계산 자리를 기다려도(기본 100ms) 얻지 못해 503으로 거절한 횟수입니다.",
       "gridPos": {
         "x": 12,
         "y": 26,
@@ -583,6 +583,13 @@
           "refId": "B",
           "expr": "sum(rate(availability_cache_busy_total{job=\"catchtable-backend\"}[$__rate_interval]))",
           "legendFormat": "busy",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(availability_cache_local_hit_total{job=\"catchtable-backend\"}[$__rate_interval]))",
+          "legendFormat": "local",
           "instant": false,
           "range": true
         }

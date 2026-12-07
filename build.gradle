@@ -55,6 +55,8 @@ dependencies {
     testImplementation 'org.testcontainers:junit-jupiter'
 
     implementation 'io.lettuce:lettuce-core'
+    // Redis를 쓸 수 없을 때만 쓰는 예약 가능 조회 대체 캐시. 넘칠 때 자주 찾는 키를 남긴다(work-log/329-availability-fallback-guard.md).
+    implementation 'com.github.ben-manes.caffeine:caffeine'
 }
 
 tasks.named('test') {

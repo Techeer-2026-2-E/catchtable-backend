@@ -64,6 +64,8 @@ public class StorePopularityService {
     // 점수가 바뀐 매장은 검색 색인 Outbox에 기록
     @Transactional
     public int refresh() {
+        // 최근 30일 예약·웨이팅 전체를 읽으므로 데이터가 쌓이면 앱 풀 기본 30초를 넘을 수 있다. 주기(10분)보다 짧게 둔다.
+        jdbcTemplate.execute("SET LOCAL statement_timeout = '5min'");
         OffsetDateTime now = OffsetDateTime.now(clock);
         List<Long> changed = jdbcTemplate.queryForList(REFRESH_SQL, Long.class,
                 now.minusDays(WINDOW_DAYS), LocalDate.now(clock).minusDays(WINDOW_DAYS),
