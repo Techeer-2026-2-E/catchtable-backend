@@ -25,9 +25,13 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 // 결제 결과 재확인 (기능63, Toss 조회 중 잠금 없음, 단계별 커밋)
 @Slf4j
@@ -36,6 +40,7 @@ import java.util.Optional;
 public class PaymentReconcileService {
 
     private static final int IDEMPOTENCY_KEY_DAYS = 15;  // Toss 멱등키 유효기간
+    static final Duration SYNC_INTERVAL = Duration.ofSeconds(5);  // 고객 재확인 최소 간격
 
     private final PaymentRepository paymentRepository;
     private final PaymentRefundRepository refundRepository;
@@ -47,12 +52,24 @@ public class PaymentReconcileService {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final PaymentReconcileJobRepository jobs;
+    // 결제별 마지막 재확인 시각 (서버별 기록, 여러 대면 서버마다 따로 제한)
+    private final Map<Long, Instant> lastSyncAt = new ConcurrentHashMap<>();
 
-    // 고객 재확인 (남의 결제 404, 고객 아니면 403)
+    // 고객 재확인 (남의 결제 404, 고객 아니면 403, 간격 안 재요청은 현재 상세)
     public PaymentDetailResponse sync(Long memberId, Long paymentId) {
-        paymentService.getPayment(memberId, paymentId);
+        PaymentDetailResponse current = paymentService.getPayment(memberId, paymentId);
+        if (!claimSync(paymentId)) {
+            return current;
+        }
         reconcile(paymentId);
         return paymentService.getPayment(memberId, paymentId);
+    }
+
+    // 간격이 지났으면 이번 시각으로 갱신 후 true (동시 요청 중 하나만)
+    private boolean claimSync(Long paymentId) {
+        Instant now = clock.instant();
+        lastSyncAt.values().removeIf(at -> !now.isBefore(at.plus(SYNC_INTERVAL)));
+        return lastSyncAt.putIfAbsent(paymentId, now) == null;
     }
 
     // The body is an untrusted identifier hint, never a state update. No Toss signature contract exists here.
