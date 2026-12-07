@@ -19,6 +19,9 @@ import java.util.function.Function;
 
 /** A bounded, multiplexed connection. Reconnect through Sentinel after disconnect or READONLY. */
 public final class RedisEndpoint implements AutoCloseable {
+    // Retry gaps grow 250ms→2s while failures continue. Only a successful command resets them,
+    // so a Redis that accepts connections but cannot answer still backs off.
+    static final long FIRST_RETRY_MS=250, MAX_RETRY_MS=2000;
     public record Session(UUID generation, RedisCommands<String,String> commands) {}
     private final RedisURI uri;
     private final RedisClient client;
@@ -26,7 +29,8 @@ public final class RedisEndpoint implements AutoCloseable {
     private final ReentrantLock reconnect = new ReentrantLock();
     private record Connected(StatefulRedisConnection<String,String> channel,Session session) {}
     private volatile Connected live;
-    private long retryAt=System.nanoTime();
+    private volatile long retryAt=System.nanoTime();
+    private volatile int failures;
 
     public RedisEndpoint(ClientResources resources, String address, Duration timeout, String sentinelPassword) {
         if (timeout.toMillis() < 1) throw new IllegalArgumentException("Redis timeout must be at least 1 ms");
@@ -48,7 +52,12 @@ public final class RedisEndpoint implements AutoCloseable {
     private Session connected() {
         Connected current = live;
         if (current != null && current.channel().isOpen()) return current.session();
-        reconnect.lock();
+        if (failures > 0) {
+            // During an outage only one caller probes; the others fall back at once instead of queueing on the lock.
+            if (System.nanoTime()-retryAt<0 || !reconnect.tryLock()) throw coolingDown();
+        } else {
+            reconnect.lock();
+        }
         try {
             return connectLocked();
         } finally {
@@ -62,7 +71,7 @@ public final class RedisEndpoint implements AutoCloseable {
             live.channel().closeAsync();
             live=null;
         }
-        if (System.nanoTime()-retryAt<0) throw new RedisException("Redis connection cooling down");
+        if (System.nanoTime()-retryAt<0) throw coolingDown();
         var next=client.connectAsync(StringCodec.UTF8,uri);
         try {
             var channel=next.get(connectionBudget.toMillis(),TimeUnit.MILLISECONDS);
@@ -72,29 +81,48 @@ public final class RedisEndpoint implements AutoCloseable {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             next.whenComplete((late,error)->{ if (late!=null) late.closeAsync(); });
             live=null;
-            retryAt=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(250);
+            backOff();
             throw new RedisException("Redis connection unavailable",e);
         }
     }
 
     public <T> T use(Function<Session,T> operation) {
         Session active=connected();
+        T result;
         try {
-            return operation.apply(active);
+            result=operation.apply(active);
         } catch (RedisException e) {
-            reconnect.lock();
-            try {
-                if (live!=null && live.session()==active) {
-                    var failed=live;
-                    live=null;
-                    failed.channel().closeAsync();
-                    retryAt=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(250);
+            // A caller holding the lock is already replacing this session.
+            if (reconnect.tryLock()) {
+                try {
+                    if (live!=null && live.session()==active) {
+                        var failed=live;
+                        live=null;
+                        failed.channel().closeAsync();
+                        backOff();
+                    }
+                } finally {
+                    reconnect.unlock();
                 }
-            } finally {
-                reconnect.unlock();
             }
             throw e;
         }
+        if (failures!=0) failures=0;
+        return result;
+    }
+
+    // Called with the reconnect lock held.
+    private void backOff() {
+        failures++;
+        retryAt=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(retryDelayMillis(failures));
+    }
+
+    static long retryDelayMillis(int failures) {
+        return Math.min(MAX_RETRY_MS, FIRST_RETRY_MS << Math.min(failures-1, 4));
+    }
+
+    private static RedisException coolingDown() {
+        return new RedisException("Redis connection cooling down");
     }
 
     @Override public void close() {
