@@ -142,7 +142,7 @@ docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB
 
 ### Redis로 켜지는 기능과 알림톡
 
-Redis는 항상 함께 뜬다. 예약 가능 시간 조회 캐시는 기본으로 켜져 있고 최대 2초 전 값을 줄 수 있다. Redis가 끊기면 DB로 계산한다. 끄려면 `.env`에 `AVAILABILITY_CACHE_ENABLED=false`를 넣는다. 웨이팅 장부 접수는 아래처럼 매장별로 켠다. [Redis 제품 경로](../docs/redis-product.md)
+Redis는 항상 함께 뜬다. 예약 가능 시간 조회 캐시는 기본으로 켜져 있고 최대 2초 전 값을 줄 수 있다. Redis가 끊기면 앱 안의 최대 2초 사본과 DB 계산(연결 풀의 1/3까지)으로 응답한다. 끄려면 `.env`에 `AVAILABILITY_CACHE_ENABLED=false`를 넣는다. 웨이팅 장부 접수는 아래처럼 매장별로 켠다. [Redis 제품 경로](../docs/redis-product.md)
 
 호출·재호출 알림톡은 기본이 모의 발송(`simulation`)이다. 외부로 보내지 않고 `alimtalk_outbox`에 결과만 남긴다. 끄려면 `ALIMTALK_ENABLED=false`를 넣는다. 실제 발송은 `ALIMTALK_MODE=solapi`와 `SOLAPI_*` 값을 모두 넣어야 하고, `SOLAPI_SENDER_NUMBER`까지 넣으면 알림톡 실패 시 문자로 대체 발송한다. 변수 설명은 [알림톡 연동 안내](../docs/frontend/feature-17-alimtalk.md)에 있다.
 

@@ -43,7 +43,7 @@ import java.util.concurrent.TimeoutException;
 /** Orchestrate outside JPA's transaction. Followers and over-capacity bypasses never obtain a DB connection. */
 @Service
 public class AvailabilityCache {
-    // About 32MB at ~120B per slot. Entries live at most 2s, so the bound only matters while keys flood an outage.
+    // About 26MB (measured ~100B per slot). Entries live at most 2s, so the bound only matters while keys flood an outage.
     static final long LOCAL_SLOT_BUDGET=260_000;
     private record Query(long store,LocalDate date,int party) {}
     private record Local(AvailabilityResponse value,Instant expiresAt) {}
