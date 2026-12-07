@@ -74,9 +74,26 @@ class StoreKeywordSearchEngineTest {
             mvc.perform(get("/api/user/stores").param("keyword", "돈까스").param("size", "50"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.stores[*].id", hasItem((int) id)));
-            mvc.perform(get("/api/user/stores").param("keyword", "돈까스").param("page", "60"))
+            mvc.perform(get("/api/user/stores").param("keyword", "돈까스").param("page", "49"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.stores", hasSize(0)));
+        }
+
+        @Test
+        @DisplayName("page는 검색 엔진과 무관하게 49까지, 50부터 400")
+        void pageLimitAppliesToDatabase() throws Exception {
+            mvc.perform(get("/api/user/stores").param("page", "49")).andExpect(status().isOk());
+            mvc.perform(get("/api/user/stores").param("page", "50")).andExpect(status().isBadRequest());
+            mvc.perform(get("/api/user/stores").param("keyword", "돈까스").param("page", "50"))
+                    .andExpect(status().isBadRequest());
+        }
+
+        @Test
+        @DisplayName("키워드는 앞뒤 공백을 뺀 50자까지, 51자부터 400")
+        void keywordLengthLimit() throws Exception {
+            String fifty = "가".repeat(50);
+            mvc.perform(get("/api/user/stores").param("keyword", "  " + fifty + "  ")).andExpect(status().isOk());
+            mvc.perform(get("/api/user/stores").param("keyword", fifty + "가")).andExpect(status().isBadRequest());
         }
     }
 

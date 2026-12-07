@@ -5,6 +5,7 @@ import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import org.springframework.format.annotation.DateTimeFormat;
 
 import java.time.LocalDate;
@@ -12,11 +13,11 @@ import java.time.LocalTime;
 
 public record StoreSearchCondition(
         StoreCategory category,
-        String keyword,                                                  // 매장 이름 일부
+        @Size(max = 50) String keyword,                                  // 매장 이름 일부 (strip 후 50자)
         @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,   // 2026-10-03)
         @DateTimeFormat(iso = DateTimeFormat.ISO.TIME) LocalTime time,   // 19:00
         @Positive Integer partySize,
-        @Min(0) Integer page,
+        @Min(0) @Max(49) Integer page,                                   // 검색 엔진과 무관한 상한
         @Min(1) @Max(50) Integer size
 ) {
     public StoreSearchCondition {
