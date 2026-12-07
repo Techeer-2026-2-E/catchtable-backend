@@ -9,6 +9,8 @@ import com.catchtable.notification.repository.SseEmitterRepository;
 import com.catchtable.store.entity.Store;
 import com.catchtable.store.entity.StoreCategory;
 import com.catchtable.store.repository.StoreRepository;
+import com.catchtable.waiting.WaitingApplicant;
+import com.catchtable.waiting.WaitingBusinessHourFixture;
 import com.catchtable.waiting.entity.ArrivalIntent;
 import com.catchtable.waiting.entity.Waiting;
 import com.catchtable.waiting.entity.WaitingEndReason;
@@ -17,6 +19,7 @@ import com.catchtable.waiting.repository.WaitingEndHistoryRepository;
 import com.catchtable.waiting.repository.WaitingRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -48,10 +51,17 @@ import static org.mockito.Mockito.verify;
 
 @SpringBootTest
 class OwnerWaitingServiceTest {
+    @Autowired com.catchtable.notification.job.NotificationJobWorker jobWorker;
+    @Autowired JdbcTemplate sseJdbc;
+    private void flushSse() {
+        com.catchtable.notification.job.NotificationJobTestDrain.forStore(sseJdbc, jobWorker, store.getId()).done();
+    }
+
 
     @Autowired OwnerWaitingService service;
     @Autowired WaitingQueryService queryService;
     @Autowired WaitingService waitingService;
+    @Autowired WaitingIntakeService intake;
     @Autowired WaitingRepository waitingRepository;
     @Autowired WaitingEndHistoryRepository historyRepository;
     @Autowired MemberRepository memberRepository;
@@ -65,6 +75,7 @@ class OwnerWaitingServiceTest {
     private Member owner;
     private Member customer;
     private Store store;
+    private Long tableId;
     private SseEmitter ownerEmitter;
     private SseEmitter customerEmitter;
 
@@ -75,6 +86,8 @@ class OwnerWaitingServiceTest {
         store = storeRepository.save(Store.builder().owner(owner).name("테스트 매장")
                 .category(StoreCategory.values()[0]).address("서울시")
                 .reservationDurationMinutes(90).reservationSlotMinutes(30).arrivalGraceMinutes(10).build());
+        WaitingBusinessHourFixture.openNow(jdbc, clock, store.getId());
+        tableId = insertTable(store.getId(), 1, 4, "ACTIVE");
         ownerEmitter = mock(SseEmitter.class);
         customerEmitter = mock(SseEmitter.class);
         emitterRepository.save(owner.getId(), ownerEmitter);
@@ -87,6 +100,8 @@ class OwnerWaitingServiceTest {
         emitterRepository.delete(customer.getId(), customerEmitter);
         historyRepository.deleteAllInBatch();
         waitingRepository.deleteAllInBatch();
+        jdbc.update("delete from store_table where store_id = ?", store.getId());
+        WaitingBusinessHourFixture.clear(jdbc, store.getId());
         storeRepository.delete(store);
         memberRepository.deleteAll(members);
     }
@@ -141,6 +156,7 @@ class OwnerWaitingServiceTest {
 
             assertThat(queryService.getMyWaiting(remainingCustomer.getId(), next.getId()).currentPosition())
                     .isEqualTo(1);
+            flushSse();
             verify(remainingEmitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
             verifyOneTerminationNotification();
         } finally {
@@ -184,7 +200,9 @@ class OwnerWaitingServiceTest {
                     assertThat(history.getPreviousStatus()).isEqualTo(WaitingStatus.NO_SHOW);
                     assertThat(history.getPreviousReason()).isEqualTo(WaitingEndReason.AUTO_EXPIRED);
                 });
+        flushSse();
         verify(ownerEmitter, never()).send(any(SseEmitter.SseEventBuilder.class));
+        flushSse();
         verify(customerEmitter, never()).send(any(SseEmitter.SseEventBuilder.class));
     }
 
@@ -229,7 +247,9 @@ class OwnerWaitingServiceTest {
         });
         assertThat(waitingRepository.findById(waiting.getId()).orElseThrow().getStatus()).isEqualTo(WaitingStatus.WAITING);
         assertThat(historyRepository.count()).isZero();
+        flushSse();
         verify(ownerEmitter, never()).send(any(SseEmitter.SseEventBuilder.class));
+        flushSse();
         verify(customerEmitter, never()).send(any(SseEmitter.SseEventBuilder.class));
     }
 
@@ -270,6 +290,7 @@ class OwnerWaitingServiceTest {
         assertThat(historyRepository.findAllByWaitingIdOrderByIdAsc(waiting.getId())).hasSize(1);
         if (results.getFirst() == 1) {
             assertThat(ended.getEndedAt().toInstant()).isEqualTo(expiryTime.toInstant());
+            flushSse();
             verify(customerEmitter, never()).send(any(SseEmitter.SseEventBuilder.class));
         } else {
             assertThat(ended.getEndedAt().toInstant()).isAfter(expiryTime.toInstant());
@@ -342,13 +363,13 @@ class OwnerWaitingServiceTest {
     @Test
     void closingRejectsNewApplicationsButKeepsWaitingTeams() {
         service.openWaiting(owner.getId(), store.getId());
-        Long firstId = waitingService.createWaiting(customer.getId(), store.getId(), 2).response().waitingId();
+        Long firstId = WaitingApplicant.apply(intake, customer.getId(), store.getId(), 2).response().waitingId();
         Waiting called = waiting(2, WaitingStatus.CALLED);
         Member late = member("늦은 고객", UserType.CUSTOMER);
 
         service.closeWaiting(owner.getId(), store.getId());
 
-        assertBusinessFailure(() -> waitingService.createWaiting(late.getId(), store.getId(), 2), ErrorCode.WAITING_CLOSED);
+        assertBusinessFailure(() -> WaitingApplicant.apply(intake, late.getId(), store.getId(), 2), ErrorCode.WAITING_CLOSED);
         assertThat(waitingRepository.findById(firstId).orElseThrow().getStatus()).isEqualTo(WaitingStatus.WAITING);
         assertThat(waitingRepository.findById(called.getId()).orElseThrow().getStatus()).isEqualTo(WaitingStatus.CALLED);
         assertThat(queryService.getMyWaiting(customer.getId(), firstId).currentPosition()).isEqualTo(1);
@@ -394,7 +415,9 @@ class OwnerWaitingServiceTest {
         assertThat(called.getStatus()).isEqualTo(WaitingStatus.CALLED);
         assertThat(called.getCallCount()).isEqualTo(1);
         assertThat(Duration.between(called.getCalledAt(), called.getCallExpiresAt())).isEqualTo(Duration.ofMinutes(10));
+        flushSse();
         verify(ownerEmitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
+        flushSse();
         verify(customerEmitter, times(2)).send(any(SseEmitter.SseEventBuilder.class));
     }
 
@@ -438,6 +461,7 @@ class OwnerWaitingServiceTest {
         assertThat(unchanged.getStatus()).isEqualTo(status);
         assertThat(unchanged.getCallCount()).isZero();
         assertThat(unchanged.getCalledAt()).isNull();
+        flushSse();
         verify(customerEmitter, never()).send(any(SseEmitter.SseEventBuilder.class));
     }
 
@@ -451,16 +475,48 @@ class OwnerWaitingServiceTest {
         assertThat(waitingRepository.findById(waiting.getId()).orElseThrow().getStatus()).isEqualTo(WaitingStatus.WAITING);
     }
 
+    @Test
+    @DisplayName("호출 재전송은 호출 알림만 1회씩 보내고 만료시각을 유지한다")
+    void recallSendsOnlyCallNotificationAndKeepsExpiry() throws Exception {
+        Waiting waiting = waiting(1, WaitingStatus.WAITING);
+        service.callWaiting(owner.getId(), waiting.getId());
+        Waiting called = waitingRepository.findById(waiting.getId()).orElseThrow();
+
+        var first = service.recallWaiting(owner.getId(), waiting.getId());
+        var second = service.recallWaiting(owner.getId(), waiting.getId());
+
+        assertThat(first.recallCount()).isEqualTo(1);
+        assertThat(second.recallCount()).isEqualTo(2);
+        assertThat(second.callCount()).isEqualTo(1);
+        assertThat(second.expiresAt().toInstant()).isEqualTo(called.getCallExpiresAt().toInstant());
+        Waiting recalled = waitingRepository.findById(waiting.getId()).orElseThrow();
+        assertThat(recalled.getStatus()).isEqualTo(WaitingStatus.CALLED);
+        assertThat(recalled.getRecallCount()).isEqualTo(2);
+        assertThat(recalled.getLastRecalledAt()).isNotNull();
+        assertThat(recalled.getCallCount()).isEqualTo(1);
+        assertThat(recalled.getCalledAt().toInstant()).isEqualTo(called.getCalledAt().toInstant());
+        assertThat(recalled.getCallExpiresAt().toInstant()).isEqualTo(called.getCallExpiresAt().toInstant());
+        // 호출: 점주 1·고객 2(호출·순번), 재전송: 고객 호출 알림 1회씩
+        flushSse();
+        verify(ownerEmitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
+        flushSse();
+        verify(customerEmitter, times(4)).send(any(SseEmitter.SseEventBuilder.class));
+    }
+
     // 응답 알림 1회
     @Test
     void respondNotifiesOwnerOnceAndRetryDoesNotSendAgain() throws Exception {
         Waiting waiting = waiting(1, WaitingStatus.WAITING);
         service.callWaiting(owner.getId(), waiting.getId());
+        // 호출의 점주 갱신(REFRESH)이 끝난 뒤 응답해야 1개로 합쳐지지 않고 2번 나간다
+        flushSse();
 
         waitingService.respondToCall(customer.getId(), waiting.getId());
         waitingService.respondToCall(customer.getId(), waiting.getId());
 
+        flushSse();
         verify(ownerEmitter, times(2)).send(any(SseEmitter.SseEventBuilder.class));
+        flushSse();
         verify(customerEmitter, times(2)).send(any(SseEmitter.SseEventBuilder.class));
     }
 
@@ -504,7 +560,7 @@ class OwnerWaitingServiceTest {
         Waiting waiting = waiting(1, WaitingStatus.WAITING);
         service.callWaiting(owner.getId(), waiting.getId());
 
-        var response = service.enterWaiting(owner.getId(), waiting.getId());
+        var response = service.enterWaiting(owner.getId(), waiting.getId(), tableId);
 
         assertThat(response.waitingId()).isEqualTo(waiting.getId());
         assertThat(response.status()).isEqualTo(WaitingStatus.SEATED);
@@ -523,7 +579,7 @@ class OwnerWaitingServiceTest {
         service.callWaiting(owner.getId(), waiting.getId());
         waitingService.respondToCall(customer.getId(), waiting.getId());
 
-        assertThat(service.enterWaiting(owner.getId(), waiting.getId()).status()).isEqualTo(WaitingStatus.SEATED);
+        assertThat(service.enterWaiting(owner.getId(), waiting.getId(), tableId).status()).isEqualTo(WaitingStatus.SEATED);
         assertThat(waitingRepository.findById(waiting.getId()).orElseThrow().getRespondedAt()).isNotNull();
     }
 
@@ -533,7 +589,7 @@ class OwnerWaitingServiceTest {
         jdbc.update("update waiting set called_at = ?, call_expires_at = ?, call_count = 1 where id = ?",
                 OffsetDateTime.now(clock).minusMinutes(30), OffsetDateTime.now(clock).minusMinutes(20), waiting.getId());
 
-        assertThat(service.enterWaiting(owner.getId(), waiting.getId()).status()).isEqualTo(WaitingStatus.SEATED);
+        assertThat(service.enterWaiting(owner.getId(), waiting.getId(), tableId).status()).isEqualTo(WaitingStatus.SEATED);
     }
 
     @Test
@@ -541,13 +597,16 @@ class OwnerWaitingServiceTest {
         Waiting first = waiting(1, WaitingStatus.CALLED);
         waiting(2, WaitingStatus.WAITING);
 
-        service.enterWaiting(owner.getId(), first.getId());
+        service.enterWaiting(owner.getId(), first.getId(), tableId);
         OffsetDateTime enteredAt = waitingRepository.findById(first.getId()).orElseThrow().getEnteredAt();
-        var retried = service.enterWaiting(owner.getId(), first.getId());
+        var retried = service.enterWaiting(owner.getId(), first.getId(), tableId);
 
         assertThat(retried.status()).isEqualTo(WaitingStatus.SEATED);
         assertThat(retried.enteredAt().toInstant()).isEqualTo(enteredAt.toInstant());
+        assertThat(retried.tableId()).isEqualTo(tableId);
+        flushSse();
         verify(ownerEmitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
+        flushSse();
         verify(customerEmitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
     }
 
@@ -555,10 +614,11 @@ class OwnerWaitingServiceTest {
     @EnumSource(value = WaitingStatus.class, names = {"WAITING", "CANCELED", "NO_SHOW"})
     void cannotEnterUncalledOrEndedTeam(WaitingStatus status) throws Exception {
         Waiting waiting = waiting(1, status);
-        assertBusinessFailure(() -> service.enterWaiting(owner.getId(), waiting.getId()), ErrorCode.WAITING_NOT_ENTERABLE);
+        assertBusinessFailure(() -> service.enterWaiting(owner.getId(), waiting.getId(), tableId), ErrorCode.WAITING_NOT_ENTERABLE);
         Waiting unchanged = waitingRepository.findById(waiting.getId()).orElseThrow();
         assertThat(unchanged.getStatus()).isEqualTo(status);
         assertThat(unchanged.getEnteredAt()).isNull();
+        flushSse();
         verify(ownerEmitter, never()).send(any(SseEmitter.SseEventBuilder.class));
     }
 
@@ -568,7 +628,7 @@ class OwnerWaitingServiceTest {
         Waiting next = waiting(2, WaitingStatus.WAITING);
         assertThat(queryService.getMyWaiting(customer.getId(), next.getId()).teamsAhead()).isEqualTo(1);
 
-        service.enterWaiting(owner.getId(), first.getId());
+        service.enterWaiting(owner.getId(), first.getId(), tableId);
 
         assertThat(service.getWaitings(owner.getId(), store.getId())).singleElement()
                 .satisfies(row -> assertThat(row.id()).isEqualTo(next.getId()));
@@ -581,10 +641,85 @@ class OwnerWaitingServiceTest {
     void enterChecksOwnerRoleAndStoreOwnership() {
         Waiting waiting = waiting(1, WaitingStatus.CALLED);
         Member other = member("다른 점주", UserType.OWNER);
-        assertBusinessFailure(() -> service.enterWaiting(customer.getId(), waiting.getId()), ErrorCode.FORBIDDEN_MEMBER_TYPE);
-        assertBusinessFailure(() -> service.enterWaiting(other.getId(), waiting.getId()), ErrorCode.WAITING_NOT_FOUND);
-        assertBusinessFailure(() -> service.enterWaiting(owner.getId(), -1L), ErrorCode.WAITING_NOT_FOUND);
+        assertBusinessFailure(() -> service.enterWaiting(customer.getId(), waiting.getId(), tableId), ErrorCode.FORBIDDEN_MEMBER_TYPE);
+        assertBusinessFailure(() -> service.enterWaiting(other.getId(), waiting.getId(), tableId), ErrorCode.WAITING_NOT_FOUND);
+        assertBusinessFailure(() -> service.enterWaiting(owner.getId(), -1L, tableId), ErrorCode.WAITING_NOT_FOUND);
         assertThat(waitingRepository.findById(waiting.getId()).orElseThrow().getStatus()).isEqualTo(WaitingStatus.CALLED);
+    }
+
+    @Test
+    @DisplayName("수용 가능한 테이블로 착석하면 SEATED가 되고 테이블이 연결된다")
+    void enterLinksTable() {
+        Waiting waiting = waiting(1, WaitingStatus.CALLED);
+
+        var response = service.enterWaiting(owner.getId(), waiting.getId(), tableId);
+
+        assertThat(response.tableId()).isEqualTo(tableId);
+        assertThat(response.tableNumber()).isEqualTo(1);
+        Waiting entered = waitingRepository.findById(waiting.getId()).orElseThrow();
+        assertThat(entered.getStatus()).isEqualTo(WaitingStatus.SEATED);
+        assertThat(entered.getTableId()).isEqualTo(tableId);
+    }
+
+    @Test
+    @DisplayName("인원을 수용할 수 없거나 운영 안 하는 테이블이면 409이고 바뀌지 않는다")
+    void enterRejectsUnseatableTable() throws Exception {
+        Waiting waiting = waiting(1, WaitingStatus.CALLED);
+        Long small = insertTable(store.getId(), 2, 1, "ACTIVE");
+        Long inactive = insertTable(store.getId(), 3, 4, "INACTIVE");
+
+        for (Long table : List.of(small, inactive)) {
+            assertBusinessFailure(() -> service.enterWaiting(owner.getId(), waiting.getId(), table),
+                    ErrorCode.WAITING_TABLE_NOT_SEATABLE);
+        }
+
+        Waiting unchanged = waitingRepository.findById(waiting.getId()).orElseThrow();
+        assertThat(unchanged.getStatus()).isEqualTo(WaitingStatus.CALLED);
+        assertThat(unchanged.getTableId()).isNull();
+        flushSse();
+        verify(ownerEmitter, never()).send(any(SseEmitter.SseEventBuilder.class));
+    }
+
+    @Test
+    @DisplayName("다른 매장 테이블이나 없는 테이블이면 404다")
+    void enterRejectsOtherStoreOrMissingTable() {
+        Waiting waiting = waiting(1, WaitingStatus.CALLED);
+        Long otherStore = jdbc.queryForObject("""
+                INSERT INTO store (
+                    owner_id, name, category, address, waiting_available,
+                    reservation_duration_minutes, reservation_slot_minutes, arrival_grace_minutes
+                )
+                VALUES (?, '다른 매장', 'KOREAN', 'Seoul', true, 90, 30, 10)
+                RETURNING id
+                """, Long.class, owner.getId());
+        try {
+            Long otherTable = insertTable(otherStore, 1, 4, "ACTIVE");
+
+            assertBusinessFailure(() -> service.enterWaiting(owner.getId(), waiting.getId(), otherTable),
+                    ErrorCode.TABLE_NOT_FOUND);
+            assertBusinessFailure(() -> service.enterWaiting(owner.getId(), waiting.getId(), -1L),
+                    ErrorCode.TABLE_NOT_FOUND);
+            assertThat(waitingRepository.findById(waiting.getId()).orElseThrow().getStatus())
+                    .isEqualTo(WaitingStatus.CALLED);
+        } finally {
+            jdbc.update("delete from store_table where store_id = ?", otherStore);
+            jdbc.update("delete from store where id = ?", otherStore);
+        }
+    }
+
+    @Test
+    @DisplayName("이미 착석한 웨이팅을 다른 테이블로 다시 요청하면 409이고 테이블은 그대로다")
+    void enterRetryWithOtherTableIsRejected() throws Exception {
+        Waiting waiting = waiting(1, WaitingStatus.CALLED);
+        Long other = insertTable(store.getId(), 2, 4, "ACTIVE");
+        service.enterWaiting(owner.getId(), waiting.getId(), tableId);
+
+        assertBusinessFailure(() -> service.enterWaiting(owner.getId(), waiting.getId(), other),
+                ErrorCode.WAITING_NOT_ENTERABLE);
+
+        assertThat(waitingRepository.findById(waiting.getId()).orElseThrow().getTableId()).isEqualTo(tableId);
+        flushSse();
+        verify(ownerEmitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
     }
 
     @Test
@@ -599,7 +734,9 @@ class OwnerWaitingServiceTest {
         assertThat(service.getWaitings(owner.getId(), store.getId())).singleElement()
                 .satisfies(row -> assertThat(row.id()).isEqualTo(next.getId()));
         assertThat(queryService.getMyWaiting(customer.getId(), next.getId()).teamsAhead()).isZero();
+        flushSse();
         verify(ownerEmitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
+        flushSse();
         verify(customerEmitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
     }
 
@@ -611,7 +748,7 @@ class OwnerWaitingServiceTest {
 
         assertBusinessFailure(() -> service.callWaiting(owner.getId(), waiting.getId()), ErrorCode.WAITING_NOT_CALLABLE);
         assertBusinessFailure(() -> waitingService.respondToCall(customer.getId(), waiting.getId()), ErrorCode.WAITING_NOT_RESPONDABLE);
-        assertBusinessFailure(() -> service.enterWaiting(owner.getId(), waiting.getId()), ErrorCode.WAITING_NOT_ENTERABLE);
+        assertBusinessFailure(() -> service.enterWaiting(owner.getId(), waiting.getId(), tableId), ErrorCode.WAITING_NOT_ENTERABLE);
         assertThat(waitingRepository.findById(waiting.getId()).orElseThrow().getStatus()).isEqualTo(WaitingStatus.CANCELED);
     }
 
@@ -641,7 +778,9 @@ class OwnerWaitingServiceTest {
     }
 
     private void verifyOneTerminationNotification() throws Exception {
+        flushSse();
         verify(ownerEmitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
+        flushSse();
         verify(customerEmitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
     }
 
@@ -649,6 +788,14 @@ class OwnerWaitingServiceTest {
         Waiting saved = waitingRepository.save(Waiting.create(customer, store, LocalDate.now(clock), 2, number));
         jdbc.update("update waiting set status = ? where id = ?", status.name(), saved.getId());
         return saved;
+    }
+
+    private Long insertTable(Long storeId, int number, int capacity, String status) {
+        return jdbc.queryForObject("""
+                INSERT INTO store_table (store_id, table_number, capacity, status)
+                VALUES (?, ?, ?, ?)
+                RETURNING id
+                """, Long.class, storeId, number, capacity, status);
     }
 
     private Member member(String name, UserType type) {

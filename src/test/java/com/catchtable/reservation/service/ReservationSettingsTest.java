@@ -1,9 +1,12 @@
 package com.catchtable.reservation.service;
 
+import com.catchtable.notification.job.NotificationJobTestDrain;
+import com.catchtable.notification.job.NotificationJobWorker;
 import com.catchtable.global.exception.BusinessException;
 import com.catchtable.global.exception.ErrorCode;
 import com.catchtable.global.exception.GlobalExceptionHandler;
 import com.catchtable.global.auth.LoginMemberArgumentResolver;
+import com.catchtable.payment.PaymentTestData;
 import com.catchtable.reservation.controller.ReservationController;
 import com.catchtable.reservation.controller.OwnerReservationController;
 import com.catchtable.reservation.dto.CreateReservationRequest;
@@ -72,7 +75,9 @@ import static org.mockito.ArgumentMatchers.any;
 class ReservationSettingsTest {
 
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private NotificationJobWorker notificationWorker;
     @Autowired private ReservationService reservations;
+    @Autowired private ReservationRefundExecutionService refundExecution;
     @Autowired private OwnerReservationService ownerReservations;
     @Autowired private ReservationAvailabilityService availability;
     @Autowired private StoreTableService tables;
@@ -117,6 +122,9 @@ class ReservationSettingsTest {
 
     @AfterEach
     void cleanUp() {
+        jdbc.update("DELETE FROM payment_refund WHERE payment_id IN (SELECT id FROM payment WHERE reservation_id IN (SELECT id FROM reservation WHERE store_id = ?))", storeId);
+        jdbc.update("DELETE FROM payment_status_history WHERE payment_id IN (SELECT id FROM payment WHERE reservation_id IN (SELECT id FROM reservation WHERE store_id = ?))", storeId);
+        jdbc.update("DELETE FROM payment WHERE reservation_id IN (SELECT id FROM reservation WHERE store_id = ?)", storeId);
         jdbc.update("DELETE FROM reservation WHERE store_id = ?", storeId);
         jdbc.update("DELETE FROM business_hour WHERE store_id = ?", storeId);
         jdbc.update("DELETE FROM store_table WHERE store_id = ?", storeId);
@@ -126,7 +134,7 @@ class ReservationSettingsTest {
 
     @Test
     void holdApiKeepsTheServerDeadlineAndProtectsItsOwnerAndTable() throws Exception {
-        var mvc = MockMvcBuilders.standaloneSetup(new ReservationController(reservations))
+        var mvc = MockMvcBuilders.standaloneSetup(new ReservationController(reservations, refundExecution))
                 .setCustomArgumentResolvers(new LoginMemberArgumentResolver())
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
         var request = new CreateReservationRequest(storeId, start, 4);
@@ -504,7 +512,7 @@ class ReservationSettingsTest {
 
     @Test
     void explicitHoldReleaseIsOwnedIdempotentAndNeverCancelsAConfirmedReservation() throws Exception {
-        var mvc = MockMvcBuilders.standaloneSetup(new ReservationController(reservations))
+        var mvc = MockMvcBuilders.standaloneSetup(new ReservationController(reservations, refundExecution))
                 .setCustomArgumentResolvers(new LoginMemberArgumentResolver())
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
         var hold = reservations.createHold(customerId, new CreateReservationRequest(storeId, start, 4));
@@ -548,8 +556,9 @@ class ReservationSettingsTest {
     @Test
     void changeApiValidatesOwnerAndPartialInputAndNotifiesOnlyOnceOnRetry() throws Exception {
         Long id = reserve();
+        recordDepositSnapshot(id);
         var original = reservationRepository.findById(id).orElseThrow();
-        var mvc = MockMvcBuilders.standaloneSetup(new OwnerReservationController(ownerReservations))
+        var mvc = MockMvcBuilders.standaloneSetup(new OwnerReservationController(ownerReservations, refundExecution))
                 .setCustomArgumentResolvers(new LoginMemberArgumentResolver())
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
         String path = "/api/owner/reservations/" + id;
@@ -576,11 +585,13 @@ class ReservationSettingsTest {
                                 .contentType(MediaType.APPLICATION_JSON).content("{\"partySize\":2}"))
                         .andExpect(status().isOk()).andExpect(jsonPath("$.partySize").value(2));
             }
+            NotificationJobTestDrain.forMember(jdbc, notificationWorker, customerId).done();
             verify(emitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
             var changed = reservationRepository.findById(id).orElseThrow();
             assertThat(changed.getReservationStartAt()).isEqualTo(original.getReservationStartAt());
             assertThat(changed.getRequestedAt()).isEqualTo(original.getRequestedAt());
             assertThat(changed.getConfirmedAt()).isEqualTo(original.getConfirmedAt());
+            assertDepositSnapshot(id);
         } finally {
             emitterRepository.delete(customerId, emitter);
             jdbc.update("DELETE FROM member WHERE id = ?", otherOwner);
@@ -590,6 +601,7 @@ class ReservationSettingsTest {
     @Test
     void changingAnOverlappingTimeExcludesItselfAndReleasesTheOldSlotOnCommit() {
         Long id = reserve();
+        recordDepositSnapshot(id);
         var overlapping = ownerReservations.updateReservation(ownerId, id,
                 new OwnerReservationUpdateRequest(start.plusHours(1), null));
         assertThat(overlapping.tableId()).isEqualTo(tableId);
@@ -601,6 +613,7 @@ class ReservationSettingsTest {
         assertThat(moved.reservationId()).isEqualTo(id);
         assertThat(availability.getAvailableTableCount(storeId, start, 4).availableTableCount()).isEqualTo(1);
         assertThat(availability.getAvailableTableCount(storeId, start.plusHours(4), 4).availableTableCount()).isZero();
+        assertDepositSnapshot(id);
     }
 
     @Test
@@ -622,6 +635,7 @@ class ReservationSettingsTest {
     @ValueSource(booleans = {true, false})
     void blockedDestinationKeepsOriginalReservationAndSlot(boolean hold) {
         Long id = reserve();
+        recordDepositSnapshot(id);
         var original = reservations.getReservation(customerId, id);
         var destination = new CreateReservationRequest(storeId, start.plusHours(4), 4);
         if (hold) reservations.createHold(customerId, destination);
@@ -633,6 +647,7 @@ class ReservationSettingsTest {
                         failure -> assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
         assertThat(reservations.getReservation(customerId, id)).isEqualTo(original);
         assertThat(availability.getAvailableTableCount(storeId, start, 4).availableTableCount()).isZero();
+        assertDepositSnapshot(id);
     }
 
     @Test
@@ -649,7 +664,7 @@ class ReservationSettingsTest {
     }
 
     @Test
-    void onlyAnUnenteredFutureConfirmedReservationCanBeChangedPendingTeamPolicy() {
+    void onlyAnUnenteredConfirmedReservationCanBeChanged() {
         Long checkedIn = reserve();
         ownerReservations.confirmVisit(ownerId, checkedIn);
         Long canceled = reservations.createReservation(customerId,
@@ -657,13 +672,7 @@ class ReservationSettingsTest {
         ownerReservations.cancelReservation(ownerId, canceled, "매장 사정");
         Long pending = reservations.createHold(customerId,
                 new CreateReservationRequest(storeId, start.plusHours(4), 4)).holdId();
-        Long past = reservations.createReservation(customerId,
-                new CreateReservationRequest(storeId, start.plusHours(6), 4)).reservationId();
-        jdbc.update("""
-                UPDATE reservation SET reservation_start_at = now() - INTERVAL '1 minute',
-                    reservation_end_at = now() + INTERVAL '119 minutes' WHERE id = ?
-                """, past);
-        for (Long id : List.of(checkedIn, canceled, pending, past)) {
+        for (Long id : List.of(checkedIn, canceled, pending)) {
             var original = reservations.getReservation(customerId, id);
             assertThatThrownBy(() -> ownerReservations.updateReservation(ownerId, id,
                     new OwnerReservationUpdateRequest(start.plusDays(1), 2)))
@@ -671,6 +680,117 @@ class ReservationSettingsTest {
                             failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.RESERVATION_NOT_MODIFIABLE));
             assertThat(reservations.getReservation(customerId, id)).isEqualTo(original);
         }
+    }
+
+    @Test
+    void anUnenteredPastReservationCanMoveToAFutureSlot() {
+        Long id = reserve();
+        recordDepositSnapshot(id);
+        backdateReservation(id);
+
+        var changed = ownerReservations.updateReservation(ownerId, id,
+                new OwnerReservationUpdateRequest(start.plusDays(1), 2));
+
+        assertThat(changed.reservationId()).isEqualTo(id);
+        assertThat(changed.reservationStartAt().toInstant()).isEqualTo(start.plusDays(1).toInstant());
+        assertThat(changed.partySize()).isEqualTo(2);
+        assertThat(changed.status()).isEqualTo(ReservationStatus.CONFIRMED);
+        assertDepositSnapshot(id);
+        assertThat(reservations.getReservation(customerId, id).reservationStartAt())
+                .isEqualTo(changed.reservationStartAt());
+    }
+
+    @Test
+    void changingOnlyPartySizeKeepsAPastReservationsScheduleAndReassignsItsTable() {
+        Long id = reserve();
+        recordDepositSnapshot(id);
+        backdateReservation(id);
+        var original = reservations.getReservation(customerId, id);
+        Long largerTable = jdbc.queryForObject("""
+                INSERT INTO store_table (store_id, table_number, min_capacity, capacity, status)
+                VALUES (?, 2, 1, 8, 'ACTIVE') RETURNING id
+                """, Long.class, storeId);
+        jdbc.update("UPDATE store SET reservation_duration_minutes = 60 WHERE id = ?", storeId);
+
+        var changed = ownerReservations.updateReservation(ownerId, id,
+                new OwnerReservationUpdateRequest(null, 7));
+
+        assertThat(changed.partySize()).isEqualTo(7);
+        assertThat(changed.tableId()).isEqualTo(largerTable);
+        assertThat(changed.reservationStartAt()).isEqualTo(original.reservationStartAt());
+        assertThat(changed.reservationEndAt()).isEqualTo(original.reservationEndAt());
+        assertDepositSnapshot(id);
+        assertThat(ownerReservations.updateReservation(ownerId, id,
+                new OwnerReservationUpdateRequest(original.reservationStartAt(), 7))).isEqualTo(changed);
+    }
+
+    private void recordDepositSnapshot(Long id) {
+        jdbc.update("""
+                UPDATE reservation SET deposit_amount_snapshot = 10001, refund_policy_snapshot = 'STRICT'
+                WHERE id = ?
+                """, id);
+        var data = new PaymentTestData(jdbc);
+        Long paymentId = data.payment(customerId, id, "PARTIAL_REFUNDED", 1000);
+        jdbc.update("UPDATE payment SET amount = 10001 WHERE id = ?", paymentId);
+        data.completedRefund(paymentId, 1000, 1000, "기존 환불");
+    }
+
+    private void assertDepositSnapshot(Long id) {
+        var saved = reservationRepository.findById(id).orElseThrow();
+        assertThat(saved.getDepositAmountSnapshot()).isEqualTo(10_001);
+        assertThat(saved.getRefundPolicySnapshot().name()).isEqualTo("STRICT");
+        assertThat(jdbc.queryForMap("SELECT amount, refunded_amount, status FROM payment WHERE reservation_id = ?", id))
+                .containsEntry("amount", 10_001L).containsEntry("refunded_amount", 1000L)
+                .containsEntry("status", "PARTIAL_REFUNDED");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM payment_status_history h JOIN payment p ON p.id = h.payment_id WHERE p.reservation_id = ?", Integer.class, id)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM payment_refund f JOIN payment p ON p.id = f.payment_id WHERE p.reservation_id = ? AND f.status = 'COMPLETED' AND f.total_refunded_amount = 1000", Integer.class, id)).isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aPastReservationCannotMoveToAnOccupiedFutureSlot(boolean hold) {
+        Long id = reserve();
+        recordDepositSnapshot(id);
+        backdateReservation(id);
+        var original = reservations.getReservation(customerId, id);
+        var destination = new CreateReservationRequest(storeId, start, 4);
+        if (hold) reservations.createHold(customerId, destination);
+        else reservations.createReservation(customerId, destination);
+
+        assertThatThrownBy(() -> ownerReservations.updateReservation(ownerId, id,
+                new OwnerReservationUpdateRequest(start, 2)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        failure -> assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(reservations.getReservation(customerId, id)).isEqualTo(original);
+        assertDepositSnapshot(id);
+    }
+
+    @Test
+    void aPastReservationCannotChangeItsStartToAnotherPastTime() {
+        Long id = reserve();
+        backdateReservation(id);
+        var original = reservations.getReservation(customerId, id);
+
+        assertThatThrownBy(() -> ownerReservations.updateReservation(ownerId, id,
+                new OwnerReservationUpdateRequest(original.reservationStartAt().minusMinutes(30), null)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        failure -> assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
+        assertThat(reservations.getReservation(customerId, id)).isEqualTo(original);
+    }
+
+    @Test
+    void aPastReservationKeepsItsPartySizeAndTableWhenNoLargerTableIsAvailable() {
+        Long id = reserve();
+        recordDepositSnapshot(id);
+        backdateReservation(id);
+        var original = reservations.getReservation(customerId, id);
+
+        assertThatThrownBy(() -> ownerReservations.updateReservation(ownerId, id,
+                new OwnerReservationUpdateRequest(null, 7)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        failure -> assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(reservations.getReservation(customerId, id)).isEqualTo(original);
+        assertDepositSnapshot(id);
     }
 
     @ParameterizedTest
@@ -716,6 +836,13 @@ class ReservationSettingsTest {
     private Long reserve() {
         return reservations.createReservation(customerId, new CreateReservationRequest(storeId, start, 4))
                 .reservationId();
+    }
+
+    private void backdateReservation(Long id) {
+        jdbc.update("""
+                UPDATE reservation SET reservation_start_at = now() - INTERVAL '1 minute',
+                    reservation_end_at = now() + INTERVAL '119 minutes' WHERE id = ?
+                """, id);
     }
 
     private BusinessHourUpdateRequest businessHours(String open, String close, String breakStart, String breakEnd) {

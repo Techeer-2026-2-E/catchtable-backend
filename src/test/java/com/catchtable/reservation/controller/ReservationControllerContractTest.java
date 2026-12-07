@@ -25,8 +25,10 @@ import org.springframework.web.server.ResponseStatusException;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
@@ -38,6 +40,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @WebMvcTest({ReservationController.class, OwnerReservationController.class, StoreAvailabilityController.class})
 class ReservationControllerContractTest {
+
+    @MockBean private com.catchtable.reservation.service.AvailabilityCache availabilityCache;
+    @MockBean private com.catchtable.reservation.service.ReservationRefundExecutionService refundExecution;
 
     private static final OffsetDateTime START_AT = OffsetDateTime.parse("2030-01-02T10:00:00+09:00");
 
@@ -54,9 +59,20 @@ class ReservationControllerContractTest {
     private ReservationAvailabilityService availabilityService;
 
     @Test
+    void aSharedJsonHitIsAnObjectWithTheOriginalSeoulOffset() throws Exception {
+        var day=LocalDate.of(2030,1,2);
+        given(availabilityCache.httpBody(3L,day,2)).willReturn("""
+                {"storeId":3,"date":"2030-01-02","partySize":2,"slots":[{"reservationStartAt":"2030-01-02T12:00:00+09:00","availableTableCount":1,"available":true}]}
+                """);
+        mockMvc.perform(get("/api/user/stores/3/availability").param("date",day.toString()).param("partySize","2"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.storeId").value(3))
+                .andExpect(jsonPath("$.slots[0].reservationStartAt").value("2030-01-02T12:00:00+09:00"));
+    }
+
+    @Test
     void availabilityRoutesReturnCountsWithoutExposingTableChoice() throws Exception {
         LocalDate date = LocalDate.parse("2030-01-02");
-        given(availabilityService.getAvailability(3L, date, 2))
+        given(availabilityCache.httpBody(3L, date, 2))
                 .willReturn(new AvailabilityResponse(3L, date, 2,
                         List.of(new AvailabilityResponse.Slot(START_AT, 1, true))));
         given(availabilityService.getAvailableTableCount(3L, START_AT, 2))
@@ -93,7 +109,27 @@ class ReservationControllerContractTest {
                                 }
                                 """))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.status").value("CONFIRMED"));
+                .andExpect(jsonPath("$.status").value("CONFIRMED"))
+                .andExpect(jsonPath("$.checkedInAt").value(nullValue()))
+                .andExpect(jsonPath("$.completedAt").value(nullValue()));
+    }
+
+    @Test
+    void customerDetailIncludesRecordedVisitAndCompletionTimes() throws Exception {
+        given(reservationService.getReservation(1L, 10L))
+                .willReturn(customerResponse(ReservationStatus.COMPLETED, null, null));
+
+        mockMvc.perform(get("/api/user/reservations/10").header("X-Member-Id", 1L))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.checkedInAt").value(
+                        START_AT.plusMinutes(5).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)))
+                .andExpect(jsonPath("$.completedAt").value(
+                        START_AT.plusHours(2).plusSeconds(30).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)));
+
+        mockMvc.perform(get("/api/user/reservations/10"))
+                .andExpect(status().isUnauthorized());
+        verify(reservationService).getReservation(1L, 10L);
     }
 
     @Test
@@ -234,7 +270,9 @@ class ReservationControllerContractTest {
                 START_AT.minusDays(2),
                 cancelledAt,
                 cancellationActor,
-                cancellationReason
+                cancellationReason,
+                status == ReservationStatus.COMPLETED ? START_AT.plusMinutes(5) : null,
+                status == ReservationStatus.COMPLETED ? START_AT.plusHours(2).plusSeconds(30) : null
         );
     }
 

@@ -5,6 +5,8 @@ import com.catchtable.global.exception.BusinessException;
 import com.catchtable.global.exception.ErrorCode;
 import com.catchtable.member.entity.Member;
 import com.catchtable.store.entity.Store;
+import com.catchtable.store.entity.StoreTable;
+import com.catchtable.store.entity.TableStatus;
 import jakarta.persistence.*;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -33,6 +35,8 @@ import java.util.Objects;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Waiting extends BaseTimeEntity {
 
+    private static final int MAX_DEFER_COUNT = 2;
+
     // PK
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -59,6 +63,14 @@ public class Waiting extends BaseTimeEntity {
     // 대기번호
     @Column(name = "wait_number", nullable = false)
     private int waitNumber;
+
+    // 대기열 정렬 순서 (연기 시 변경, 대기번호는 고정)
+    @Column(name = "queue_order", nullable = false)
+    private int queueOrder;
+
+    // 순번 연기 횟수
+    @Column(name = "defer_count", nullable = false)
+    private int deferCount;
 
     // 상태
     @Enumerated(EnumType.STRING)
@@ -88,6 +100,14 @@ public class Waiting extends BaseTimeEntity {
     @Column(name = "call_count", nullable = false)
     private int callCount;
 
+    // 호출 재전송 횟수
+    @Column(name = "recall_count", nullable = false)
+    private int recallCount;
+
+    // 마지막 재전송 시각
+    @Column(name = "last_recalled_at")
+    private OffsetDateTime lastRecalledAt;
+
     // 응답 시각
     @Column(name = "responded_at")
     private OffsetDateTime respondedAt;
@@ -101,12 +121,17 @@ public class Waiting extends BaseTimeEntity {
     @Column(name = "entered_at")
     private OffsetDateTime enteredAt;
 
+    // 착석 테이블
+    @Column(name = "table_id")
+    private Long tableId;
+
     private Waiting(Member member, Store store, LocalDate waitingDate, int partyCount, int waitNumber) {
         this.member = member;
         this.store = store;
         this.waitingDate = waitingDate;
         this.partyCount = partyCount;
         this.waitNumber = waitNumber;
+        this.queueOrder = waitNumber;
         this.status = WaitingStatus.WAITING; // 최초 상태: 대기
     }
 
@@ -143,7 +168,9 @@ public class Waiting extends BaseTimeEntity {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
         detail = validateDetail(detail);
-        if (status != WaitingStatus.CALLED && status != WaitingStatus.CONFIRMED && status != WaitingStatus.NO_SHOW) {
+        // 호출된 적 없는 자동 정리 건은 미응답·노쇼로 바꾸지 않는다
+        if (status != WaitingStatus.CALLED && status != WaitingStatus.CONFIRMED && status != WaitingStatus.NO_SHOW
+                || endReason == WaitingEndReason.UNATTENDED_EXPIRED) {
             throw new BusinessException(ErrorCode.WAITING_NOT_TERMINABLE);
         }
         if (status == WaitingStatus.NO_SHOW && endReason == reason && Objects.equals(endDetail, detail)) {
@@ -165,6 +192,36 @@ public class Waiting extends BaseTimeEntity {
         arrivalIntent = null;
     }
 
+    // 호출 재전송 (호출 정보·만료시각 유지)
+    public void recall(OffsetDateTime now) {
+        if (status != WaitingStatus.CALLED || callExpiresAt == null || !now.isBefore(callExpiresAt)) {
+            throw new BusinessException(ErrorCode.WAITING_NOT_RECALLABLE);
+        }
+        recallCount++;
+        lastRecalledAt = now;
+    }
+
+    // 연기 가능 검사 (대기 중·최대 2회)
+    public void validateDeferrable() {
+        if (status != WaitingStatus.WAITING) {
+            throw new BusinessException(ErrorCode.WAITING_NOT_DEFERRABLE);
+        }
+        if (deferCount >= MAX_DEFER_COUNT) {
+            throw new BusinessException(ErrorCode.WAITING_DEFER_LIMIT_EXCEEDED);
+        }
+    }
+
+    // 바로 뒤 대기 중 팀과 순서 맞바꿈 (사이의 호출된 팀은 그대로)
+    public WaitingDeferHistory deferBehind(Waiting next, int beforePosition, int afterPosition,
+                                           Long actorId, OffsetDateTime now) {
+        validateDeferrable();
+        int order = queueOrder;
+        queueOrder = next.queueOrder;
+        next.queueOrder = order;
+        deferCount++;
+        return WaitingDeferHistory.record(this, beforePosition, afterPosition, actorId, now);
+    }
+
     // 방문 의사 응답
     public boolean respond(OffsetDateTime now) {
         if (status != WaitingStatus.CALLED) {
@@ -183,17 +240,45 @@ public class Waiting extends BaseTimeEntity {
     }
 
     // 입장 처리
-    public boolean enter(OffsetDateTime now) {
+    public boolean enter(StoreTable table, OffsetDateTime now) {
         if (status == WaitingStatus.SEATED) {
+            // 같은 테이블 재요청만 멱등
+            if (!Objects.equals(tableId, table.getId())) {
+                throw new BusinessException(ErrorCode.WAITING_NOT_ENTERABLE);
+            }
             return false;
         }
         if (status != WaitingStatus.CALLED && status != WaitingStatus.CONFIRMED) {
             throw new BusinessException(ErrorCode.WAITING_NOT_ENTERABLE);
         }
+        if (table.getStatus() != TableStatus.ACTIVE || !table.canSeat(partyCount)) {
+            throw new BusinessException(ErrorCode.WAITING_TABLE_NOT_SEATABLE);
+        }
         // 늦은 도착 허용
         status = WaitingStatus.SEATED;
         enteredAt = now;
+        tableId = table.getId();
         return true;
+    }
+
+    // 호출 기한 자동 만료
+    public WaitingEndHistory expire(OffsetDateTime now) {
+        if (status != WaitingStatus.CALLED && status != WaitingStatus.CONFIRMED) {
+            return null;
+        }
+        // 기한 전·재호출로 연장된 건 제외
+        if (callExpiresAt == null || !callExpiresAt.isBefore(now)) {
+            return null;
+        }
+        return end(WaitingStatus.NO_SHOW, WaitingEndReason.AUTO_EXPIRED, "호출 후 응답·입장 기한 만료", null, now);
+    }
+
+    // 호출 없이 접수일이 지난 대기 정리
+    public WaitingEndHistory expireUnattended(LocalDate today, OffsetDateTime now) {
+        if (status != WaitingStatus.WAITING || !waitingDate.isBefore(today)) {
+            return null;
+        }
+        return end(WaitingStatus.NO_SHOW, WaitingEndReason.UNATTENDED_EXPIRED, "호출 없이 접수일 경과", null, now);
     }
 
     private WaitingEndHistory end(WaitingStatus nextStatus, WaitingEndReason reason, String detail,

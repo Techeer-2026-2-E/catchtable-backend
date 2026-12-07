@@ -10,13 +10,16 @@ import com.catchtable.store.entity.StoreTable;
 import com.catchtable.store.entity.TableStatus;
 import com.catchtable.store.repository.StoreRepository;
 import com.catchtable.store.repository.StoreTableRepository;
+import com.catchtable.waiting.WaitingApplicant;
+import com.catchtable.waiting.WaitingBusinessHourFixture;
 import com.catchtable.waiting.entity.Waiting;
 import com.catchtable.waiting.entity.WaitingStatus;
 import com.catchtable.waiting.repository.WaitingRepository;
 import com.catchtable.waiting.repository.WaitingEndHistoryRepository;
-import com.catchtable.waiting.service.WaitingService;
+import com.catchtable.waiting.service.WaitingIntakeService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -53,6 +56,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Import(OwnerWaitingControllerTest.FixedTime.class)
 class OwnerWaitingControllerTest {
+    @Autowired com.catchtable.notification.job.NotificationJobWorker jobWorker;
 
     private static final LocalDate TODAY = LocalDate.of(2030, 1, 11);
 
@@ -66,7 +70,7 @@ class OwnerWaitingControllerTest {
     }
 
     @Autowired MockMvc mockMvc;
-    @Autowired WaitingService waitingService;
+    @Autowired WaitingIntakeService intake;
     @Autowired WaitingRepository waitingRepository;
     @Autowired WaitingEndHistoryRepository historyRepository;
     @Autowired StoreRepository storeRepository;
@@ -75,6 +79,7 @@ class OwnerWaitingControllerTest {
     @Autowired SseEmitterRepository emitterRepository;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate transactions;
+    @Autowired Clock clock;
 
     private final List<Member> members = new ArrayList<>();
     private final List<Store> stores = new ArrayList<>();
@@ -101,6 +106,7 @@ class OwnerWaitingControllerTest {
         waitingRepository.deleteAllInBatch();
         for (Store saved : stores) {
             tableRepository.deleteAll(tableRepository.findAllByStoreIdOrderByTableNumberAsc(saved.getId()));
+            WaitingBusinessHourFixture.clear(jdbc, saved.getId());
         }
         storeRepository.deleteAll(stores);
         memberRepository.deleteAll(members);
@@ -159,8 +165,8 @@ class OwnerWaitingControllerTest {
     void newWaitingNotifiesOwnerOnceAndRetryDoesNotSendAgain() throws Exception {
         MvcResult stream = subscribe();
 
-        var created = waitingService.createWaiting(customer.getId(), store.getId(), 2);
-        var retried = waitingService.createWaiting(customer.getId(), store.getId(), 2);
+        var created = WaitingApplicant.apply(intake, customer.getId(), store.getId(), 2);
+        var retried = WaitingApplicant.apply(intake, customer.getId(), store.getId(), 2);
 
         assertThat(created.created()).isTrue();
         assertThat(retried.created()).isFalse();
@@ -174,13 +180,19 @@ class OwnerWaitingControllerTest {
         MvcResult stream = subscribe();
 
         transactions.executeWithoutResult(transaction -> {
-            waitingService.createWaiting(customer.getId(), store.getId(), 2);
-            assertThat(streamContent(stream)).doesNotContain("WAITING_CHANGED");
+            WaitingApplicant.apply(intake, customer.getId(), store.getId(), 2);
+            // 같은 TX 안에서는 job이 보이지만 아직 PENDING이고 보내기 전
+            assertThat(jdbc.queryForList("SELECT status FROM notification_job WHERE store_id=?",
+                    String.class, store.getId())).containsExactly("PENDING");
+            assertThat(new String(stream.getResponse().getContentAsByteArray(), StandardCharsets.UTF_8))
+                    .doesNotContain("WAITING_CHANGED");
             transaction.setRollbackOnly();
         });
 
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notification_job WHERE store_id=?",
+                Long.class, store.getId())).isZero();
         assertThat(streamContent(stream)).doesNotContain("WAITING_CHANGED");
-        assertThat(waitingRepository.findAllByStoreIdAndWaitingDateAndStatusInOrderByWaitNumberAsc(
+        assertThat(waitingRepository.findAllByStoreIdAndWaitingDateAndStatusInOrderByQueueOrderAsc(
                 store.getId(), TODAY, WaitingStatus.ACTIVE)).isEmpty();
     }
 
@@ -410,13 +422,19 @@ class OwnerWaitingControllerTest {
                 .andExpect(request().asyncStarted())
                 .andReturn();
         String path = "/api/owner/waitings/{waitingId}/enter";
+        StoreTable table = table(3, 1, 4, TableStatus.ACTIVE);
+        String body = "{\"tableId\":" + table.getId() + "}";
 
-        mockMvc.perform(post(path, waiting.getId()).header("X-Member-Id", owner.getId()))
+        mockMvc.perform(post(path, waiting.getId()).header("X-Member-Id", owner.getId())
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.waitingId").value(waiting.getId()))
                 .andExpect(jsonPath("$.status").value("SEATED"))
-                .andExpect(jsonPath("$.enteredAt").value("2030-01-11T00:05:00+09:00"));
-        mockMvc.perform(post(path, waiting.getId()).header("X-Member-Id", owner.getId()))
+                .andExpect(jsonPath("$.enteredAt").value("2030-01-11T00:05:00+09:00"))
+                .andExpect(jsonPath("$.tableId").value(table.getId()))
+                .andExpect(jsonPath("$.tableNumber").value(3));
+        mockMvc.perform(post(path, waiting.getId()).header("X-Member-Id", owner.getId())
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("SEATED"))
                 .andExpect(jsonPath("$.enteredAt").isNotEmpty());
@@ -435,19 +453,114 @@ class OwnerWaitingControllerTest {
         Waiting called = waiting(store, TODAY, 2, WaitingStatus.CALLED);
         Long otherOwner = member("다른 점주", UserType.OWNER).getId();
         String path = "/api/owner/waitings/{waitingId}/enter";
+        String body = "{\"tableId\":" + table(1, 1, 4, TableStatus.ACTIVE).getId() + "}";
 
-        mockMvc.perform(post(path, uncalled.getId()).header("X-Member-Id", owner.getId()))
+        mockMvc.perform(post(path, uncalled.getId()).header("X-Member-Id", owner.getId())
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("WAITING_NOT_ENTERABLE"));
-        mockMvc.perform(post(path, called.getId())).andExpect(status().isUnauthorized());
+        mockMvc.perform(post(path, called.getId())
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isUnauthorized());
+        mockMvc.perform(post(path, called.getId()).header("X-Member-Id", customer.getId())
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN_MEMBER_TYPE"));
+        mockMvc.perform(post(path, called.getId()).header("X-Member-Id", otherOwner)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("WAITING_NOT_FOUND"));
+        mockMvc.perform(post(path, -1L).header("X-Member-Id", owner.getId())
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    @DisplayName("착석 요청에 테이블이 없으면 400, 수용 불가 409, 없는 테이블 404다")
+    void enterValidatesTable() throws Exception {
+        Waiting called = waiting(store, TODAY, 1, WaitingStatus.CALLED);
+        Long small = table(1, 1, 1, TableStatus.ACTIVE).getId();
+        Long inactive = table(2, 1, 4, TableStatus.INACTIVE).getId();
+        String path = "/api/owner/waitings/{waitingId}/enter";
+
+        mockMvc.perform(post(path, called.getId()).header("X-Member-Id", owner.getId()))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post(path, called.getId()).header("X-Member-Id", owner.getId())
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_INPUT"));
+        for (Long tableId : List.of(small, inactive)) {
+            mockMvc.perform(post(path, called.getId()).header("X-Member-Id", owner.getId())
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"tableId\":" + tableId + "}"))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("WAITING_TABLE_NOT_SEATABLE"));
+        }
+        mockMvc.perform(post(path, called.getId()).header("X-Member-Id", owner.getId())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"tableId\":-1}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("TABLE_NOT_FOUND"));
+        assertThat(waitingRepository.findById(called.getId()).orElseThrow().getStatus())
+                .isEqualTo(WaitingStatus.CALLED);
+    }
+
+    @Test
+    @DisplayName("호출 재전송은 기존 만료시각으로 고객에게만 다시 알린다")
+    void recallReturnsRecallInfoAndNotifiesOnlyCustomer() throws Exception {
+        Waiting waiting = waiting(store, TODAY, 1, WaitingStatus.CALLED);
+        jdbc.update("update waiting set call_count = 1, called_at = ?, call_expires_at = ? where id = ?",
+                OffsetDateTime.parse("2030-01-11T00:00:00+09:00"),
+                OffsetDateTime.parse("2030-01-11T00:10:00+09:00"), waiting.getId());
+        MvcResult ownerStream = subscribe();
+        MvcResult customerStream = mockMvc.perform(get("/api/user/notifications/subscribe")
+                        .param("memberId", customer.getId().toString()))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+
+        mockMvc.perform(post("/api/owner/waitings/{waitingId}/recall", waiting.getId())
+                        .header("X-Member-Id", owner.getId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.waitingId").value(waiting.getId()))
+                .andExpect(jsonPath("$.status").value("CALLED"))
+                .andExpect(jsonPath("$.waitNumber").value(1))
+                .andExpect(jsonPath("$.callCount").value(1))
+                // DB에서 읽은 시각은 UTC 표기
+                .andExpect(jsonPath("$.calledAt").value("2030-01-10T15:00:00Z"))
+                .andExpect(jsonPath("$.expiresAt").value("2030-01-10T15:10:00Z"))
+                .andExpect(jsonPath("$.recallCount").value(1))
+                .andExpect(jsonPath("$.lastRecalledAt").value("2030-01-11T00:05:00+09:00"));
+
+        assertThat(streamContent(customerStream))
+                .contains("\"message\":\"1번 고객님, 00:10까지 테스트 매장에 입장해 주세요.\"",
+                        "\"expiresAt\":\"2030-01-10T15:10:00Z\"")
+                .containsOnlyOnce("event:WAITING_CALLED")
+                .doesNotContain("event:WAITING_POSITION_CHANGED");
+        assertThat(streamContent(ownerStream)).doesNotContain("event:WAITING_CHANGED");
+    }
+
+    @Test
+    @DisplayName("호출 재전송은 호출 중·만료 전만 허용하고 점주·매장 소유를 확인한다")
+    void recallRejectsNotRecallableAndChecksOwnership() throws Exception {
+        Waiting uncalled = waiting(store, TODAY, 1, WaitingStatus.WAITING);
+        Waiting expired = waiting(store, TODAY, 2, WaitingStatus.CALLED);
+        Waiting called = waiting(store, TODAY, 3, WaitingStatus.CALLED);
+        jdbc.update("update waiting set call_expires_at = ? where id = ?",
+                OffsetDateTime.parse("2030-01-11T00:05:00+09:00"), expired.getId());
+        jdbc.update("update waiting set call_expires_at = ? where id = ?",
+                OffsetDateTime.parse("2030-01-11T00:10:00+09:00"), called.getId());
+        Long otherOwner = member("다른 점주", UserType.OWNER).getId();
+        String path = "/api/owner/waitings/{waitingId}/recall";
+
+        for (Waiting target : List.of(uncalled, expired)) {
+            mockMvc.perform(post(path, target.getId()).header("X-Member-Id", owner.getId()))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("WAITING_NOT_RECALLABLE"));
+        }
         mockMvc.perform(post(path, called.getId()).header("X-Member-Id", customer.getId()))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("FORBIDDEN_MEMBER_TYPE"));
         mockMvc.perform(post(path, called.getId()).header("X-Member-Id", otherOwner))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("WAITING_NOT_FOUND"));
-        mockMvc.perform(post(path, -1L).header("X-Member-Id", owner.getId()))
-                .andExpect(status().isNotFound());
+        assertThat(waitingRepository.findById(called.getId()).orElseThrow().getRecallCount()).isZero();
     }
 
     @Test
@@ -470,6 +583,7 @@ class OwnerWaitingControllerTest {
     }
 
     private String streamContent(MvcResult result) {
+        com.catchtable.notification.job.NotificationJobTestDrain.forStore(jdbc, jobWorker, store.getId()).done();
         return new String(result.getResponse().getContentAsByteArray(), StandardCharsets.UTF_8);
     }
 
@@ -492,6 +606,7 @@ class OwnerWaitingControllerTest {
                 .reservationDurationMinutes(90).reservationSlotMinutes(30).arrivalGraceMinutes(10).build();
         store.openWaiting();
         Store saved = storeRepository.save(store);
+        WaitingBusinessHourFixture.openNow(jdbc, clock, saved.getId());
         stores.add(saved);
         return saved;
     }

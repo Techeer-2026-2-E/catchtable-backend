@@ -5,8 +5,11 @@ import com.catchtable.waiting.dto.OwnerWaitingCancelRequest;
 import com.catchtable.waiting.dto.OwnerWaitingNoShowRequest;
 import com.catchtable.waiting.dto.OwnerWaitingResponse;
 import com.catchtable.waiting.dto.WaitingCallResponse;
+import com.catchtable.waiting.dto.WaitingDeferResponse;
 import com.catchtable.waiting.dto.WaitingPolicyRequest;
 import com.catchtable.waiting.dto.WaitingPolicyResponse;
+import com.catchtable.waiting.dto.WaitingRecallResponse;
+import com.catchtable.waiting.dto.WaitingEnterRequest;
 import com.catchtable.waiting.dto.WaitingEnterResponse;
 import com.catchtable.waiting.dto.WaitingTerminationResponse;
 import com.catchtable.waiting.service.OwnerWaitingService;
@@ -84,8 +87,21 @@ public class OwnerWaitingController {
         return ownerWaitingService.callWaiting(memberId, waitingId);
     }
 
+    /** 호출 재전송 (만료시각 유지) */
+    @PostMapping("/waitings/{waitingId}/recall")
+    public WaitingRecallResponse recallWaiting(@LoginMember Long memberId, @PathVariable Long waitingId) {
+        return ownerWaitingService.recallWaiting(memberId, waitingId);
+    }
+
+    /** 순번 연기 (바로 뒤 진행 중 팀과 맞바꿈, 최대 2회) */
+    @PostMapping("/waitings/{waitingId}/defer")
+    public WaitingDeferResponse deferWaiting(@LoginMember Long memberId, @PathVariable Long waitingId) {
+        return ownerWaitingService.deferWaiting(memberId, waitingId);
+    }
+
     @PostMapping("/waitings/{waitingId}/enter")
-    public WaitingEnterResponse enterWaiting(@LoginMember Long memberId, @PathVariable Long waitingId) {
-        return ownerWaitingService.enterWaiting(memberId, waitingId);
+    public WaitingEnterResponse enterWaiting(@LoginMember Long memberId, @PathVariable Long waitingId,
+                                             @Valid @RequestBody WaitingEnterRequest request) {
+        return ownerWaitingService.enterWaiting(memberId, waitingId, request.tableId());
     }
 }

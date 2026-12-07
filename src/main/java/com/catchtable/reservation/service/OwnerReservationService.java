@@ -9,6 +9,7 @@ import com.catchtable.notification.dto.NotificationType;
 import com.catchtable.reservation.dto.OwnerReservationResponse;
 import com.catchtable.reservation.dto.OwnerReservationUpdateRequest;
 import com.catchtable.reservation.entity.Reservation;
+import com.catchtable.reservation.entity.CancellationActor;
 import com.catchtable.reservation.entity.ReservationStatus;
 import com.catchtable.reservation.repository.ReservationRepository;
 import com.catchtable.store.entity.Store;
@@ -43,6 +44,7 @@ public class OwnerReservationService {
     private final StoreTableRepository tableRepository;
     private final ReservationAvailabilityService availabilityService;
     private final Clock clock;
+    private final ReservationRefundService refundService;
 
     @Transactional
     public OwnerReservationResponse updateReservation(Long ownerId, Long reservationId,
@@ -62,9 +64,10 @@ public class OwnerReservationService {
         Store store = storeRepository.findByIdForShare(storeId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.STORE_NOT_FOUND));
         Reservation reservation = findForUpdate(ownerId, reservationId);
+        refundService.requireNoInFlight(reservation);
         OffsetDateTime now = OffsetDateTime.now(clock);
         try {
-            reservation.validateModifiable(now);
+            reservation.validateModifiable();
         } catch (IllegalStateException exception) {
             throw new BusinessException(ErrorCode.RESERVATION_NOT_MODIFIABLE);
         }
@@ -74,8 +77,11 @@ public class OwnerReservationService {
         if (startAt.isEqual(reservation.getReservationStartAt()) && partySize == reservation.getPartySize()) {
             return OwnerReservationResponse.from(reservation, now);
         }
-        availabilityService.validateBookable(store, startAt, now);
-        OffsetDateTime endAt = startAt.plusMinutes(store.getReservationDurationMinutes());
+        OffsetDateTime endAt = reservation.getReservationEndAt();
+        if (!startAt.isEqual(reservation.getReservationStartAt())) {
+            availabilityService.validateBookable(store, startAt, now);
+            endAt = startAt.plusMinutes(store.getReservationDurationMinutes());
+        }
         reservationRepository.expireHolds(storeId, now);
         StoreTable table = tableRepository.findAvailableForUpdate(storeId, partySize, startAt, endAt, reservationId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "변경 가능한 테이블이 없습니다."));
@@ -121,16 +127,20 @@ public class OwnerReservationService {
         if (reservation.getStatus() == ReservationStatus.CANCELLED) {
             return OwnerReservationResponse.from(reservation, OffsetDateTime.now(clock));
         }
+        refundService.requireNoInFlight(reservation);
+        OffsetDateTime now = OffsetDateTime.now(clock);
         try {
-            reservation.cancelByOwner(OffsetDateTime.now(), reason);
+            reservation.cancelByOwner(now, reason);
         } catch (IllegalStateException exception) {
             throw conflict(exception);
         }
+        refundService.requireRefundCompleted(reservation, CancellationActor.OWNER, now);
         eventPublisher.publishEvent(new CustomerNotificationEvent(
                 reservation.getMember().getId(),
                 NotificationType.RESERVATION_CANCELED,
                 reservation.getId(),
-                "점주가 예약을 취소했습니다. 사유: " + reservation.getCancellationReason()
+                "점주가 예약을 취소했습니다. 사유: " + reservation.getCancellationReason(),
+                true // 점주 취소는 항상 푸시
         ));
         return OwnerReservationResponse.from(reservation, OffsetDateTime.now(clock));
     }
@@ -138,8 +148,9 @@ public class OwnerReservationService {
     @Transactional
     public OwnerReservationResponse confirmVisit(Long ownerId, Long reservationId) {
         Reservation reservation = findForUpdate(ownerId, reservationId);
+        refundService.requireNoInFlight(reservation);
         try {
-            reservation.confirmVisit(OffsetDateTime.now(), ownerId);
+            reservation.confirmVisit(OffsetDateTime.now(clock), ownerId);
         } catch (IllegalStateException exception) {
             throw conflict(exception);
         }
@@ -149,9 +160,10 @@ public class OwnerReservationService {
     @Transactional
     public OwnerReservationResponse markNoShow(Long ownerId, Long reservationId, String reason) {
         Reservation reservation = findForUpdate(ownerId, reservationId);
+        refundService.requireNoInFlight(reservation);
         try {
             reservation.markNoShow(
-                    OffsetDateTime.now(),
+                    OffsetDateTime.now(clock),
                     ownerId,
                     reservation.getStore().getArrivalGraceMinutes(),
                     reason
