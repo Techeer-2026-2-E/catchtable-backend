@@ -63,7 +63,8 @@ prepare() {
 app_urls() { local n=$1; seq 1 "$n" | sed 's#^#http://ctafg-app-#; s#$#:8080#' | paste -sd, -; }
 
 k6run() { # <out dir> <mode> <apps> <rate>
-  docker run --rm --name ctafg-k6 --label ctafg=1 --network $NET --cpus 2 -v "$PWD:/lt" -e APPS="$3" -e STORE_MIN="$(cat store_min)" \
+  # 리눅스 호스트에서도 결과 폴더에 쓸 수 있게 호스트 사용자로 실행한다(이미지 기본 사용자 UID 12345).
+  docker run --rm --name ctafg-k6 --label ctafg=1 --network $NET --cpus 2 --user "$(id -u):$(id -g)" -v "$PWD:/lt" -e APPS="$3" -e STORE_MIN="$(cat store_min)" \
     -e MODE="$2" -e RATE="$4" grafana/k6:0.54.0 run --quiet --no-summary --out csv=/lt/$1/k6.csv.gz /lt/lt.js
 }
 
@@ -89,7 +90,9 @@ run() {
   local sampler=$!
   k6run $out run "$(app_urls "$n")" "$rate" &
   local k6=$!
-  sleep 26 # k6 컨테이너 기동 지연을 감안해 정상 구간(10~25초)과 장애 구간(27초~) 사이에 장애를 넣는다
+  # k6 컨테이너가 실제로 시작된 뒤부터 잰다. 정상 구간(10~25초)과 장애 구간(27초~) 사이에 장애를 넣는다.
+  until docker inspect -f '{{.State.Running}}' ctafg-k6 2>/dev/null | grep -q true; do sleep 0.1; done
+  sleep 26
   python3 -c 'import time; print(time.time())' > $out/fail_at # 표본과 같은 절대 시각(초)
   if [ "$fail" = refuse ]; then docker exec $RD pkill redis-server; else docker pause $RD >/dev/null; fi
   wait $k6 || true
