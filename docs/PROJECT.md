@@ -50,14 +50,16 @@ docker compose ps postgres
 
 정상 확인은 기본 포트 기준 `curl --fail http://localhost:8080/actuator/health`로 한다. 목 계정·매장 데이터는 앱 시작과 Flyway 적용 후 [README의 목 데이터 절차](../README.md#로컬-예약-api-확인)를 따른다. 테스트 전에 목 데이터를 넣을 필요는 없다.
 
+Compose에서 앱과 Grafana를 함께 실행하는 방법과 내부 헬스체크는 [Grafana 모니터링](../deploy/README.md#grafana-모니터링)을 따른다.
+
 ## 검증
 
-통합·동시성·마이그레이션 테스트는 실제 PostgreSQL을 사용하며 데이터를 쓰거나 스키마를 만든다. 보존할 데이터가 없는 개발자 전용 테스트 DB를 사용한다. 운영·공용 DB를 연결하거나 개발 DB의 데이터를 지워 테스트 환경을 만들지 않는다.
+통합·동시성·마이그레이션 테스트는 실제 PostgreSQL을 사용하며 데이터를 쓰거나 스키마를 만든다. Redis 경로 테스트는 `REDIS_HOST`·`REDIS_PORT`(기본 `localhost:6379`)의 DB 14·15를 비우고 사용한다. 보존할 데이터가 없는 개발자 전용 테스트 DB와 Redis를 사용한다. 운영·공용 DB를 연결하거나 개발 DB의 데이터를 지워 테스트 환경을 만들지 않는다.
 
 아래 예시는 로컬 Compose의 기본 포트·계정 기준이다. 테스트 DB는 처음 한 번 만든다. `catchtable_test`가 이미 있으면 본인의 테스트 전용 DB인지 확인하고 생성 단계를 생략한다.
 
 ```bash
-docker compose up -d postgres
+docker compose up -d postgres redis
 docker compose exec -T postgres sh -c 'createdb -U "$POSTGRES_USER" catchtable_test'
 DB_HOST=localhost DB_PORT=5433 DB_NAME=catchtable_test DB_USERNAME=catchtable DB_PASSWORD=catchtable ./gradlew build
 ```
@@ -69,7 +71,7 @@ DB_HOST=localhost DB_PORT=5433 DB_NAME=catchtable_test DB_USERNAME=catchtable DB
 | 테스트 결과 | 실행 후 `build/reports/tests/test/index.html`, `build/test-results/test/` |
 | 문서·양식 변경 | 상대 링크·파일 경로, 명령과 현재 설정의 일치, YAML·import 구문, `git diff --check` |
 
-명령·DB 대상·성공/실패·미실행 이유를 PR 또는 work-log에 남긴다. 기존 [CI](../.github/workflows/ci.yml)는 JDK 21·PostgreSQL 16 서비스에서 `./gradlew build`를 실행한다. 로컬 명령이 같더라도 CI 실행 결과를 대신하지 않는다.
+명령·DB 대상·성공/실패·미실행 이유를 PR 또는 work-log에 남긴다. 기존 [CI](../.github/workflows/ci.yml)는 JDK 21·PostgreSQL 16·Redis 7 서비스에서 `./gradlew build`를 실행한다. 로컬 명령이 같더라도 CI 실행 결과를 대신하지 않는다.
 
 ## 꼭 유지할 경계
 
@@ -77,8 +79,11 @@ DB_HOST=localhost DB_PORT=5433 DB_NAME=catchtable_test DB_USERNAME=catchtable DB
 - 테이블 배정은 행 잠금과 시간 중복 제약을 함께 사용한다. 관련 코드·테스트를 확인하고 중복 예약 방지를 보존한다.
 - 시간은 기존 `Clock`과 매장 시간대 `Asia/Seoul`을 따른다. 선점 만료·예약 시각·도착 제한의 경계가 중요하다.
 - `X-Member-Id`와 고정 목 계정은 인증 연동 전 계약이다. 모든 API가 같은 방식이라고 가정하지 않는다.
+- 예약·웨이팅 SSE는 업무 트랜잭션에서 `notification_job`을 기록하고 커밋 뒤 전송한다. 처리 순서·재시도·구버전 원장 전환은 [알림 전송 계약](waiting-sse-durability.md)을 따른다.
 - SSE 수신·재연결 뒤 재조회 계약과 커밋 후 알림을 보존한다. 현재 메모리 기반 연결을 여러 서버 간 전달 구조로 간주하지 않는다.
 - 선점 코드의 존재를 외부 결제·환불 연동 완료로 쓰지 않는다. 결제와의 연결 조건은 실제 공통 계약을 확인한다.
+- 앱 연결 풀은 `statement_timeout` 30초를 둔다(`application.yml`의 Hikari `connection-init-sql`). 잠금 대기도 포함하며, 걸리면 500으로 응답한다. Flyway는 전용 연결이라 제한이 없고, 인기도 집계만 트랜잭션 안에서 5분으로 넓힌다. 30초를 넘는 정상 작업을 추가하면 해당 트랜잭션에 `SET LOCAL`을 둔다. [근거](../work-log/329-availability-fallback-guard.md)
+- 날짜별 예약 가능 조회에 공유 캐시를 켤 수 있다. 웨이팅은 매장·서울 접수일 단위로 기존 등록 또는 PG 장부 접수와 식당 번호 발급을 사용한다. 두 기능은 별도 설정이며 초기에는 꺼져 있다. 설정·장애 복구·격리 재현은 [Redis 제품 경로](redis-product.md), 신청·조회·취소 응답은 [웨이팅 대기표 계약](frontend/waiting-receipt-lifecycle.md), 실측 범위는 [초기 검증](../work-log/2026-11-22-redis-product.md)과 [개점 성능·장애 수정 검증](../work-log/2026-11-23-redis-pr-fixes.md)에 있다.
 
 ## 협업 기준
 

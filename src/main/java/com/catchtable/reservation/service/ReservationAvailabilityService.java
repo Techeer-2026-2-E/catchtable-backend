@@ -10,18 +10,20 @@ import com.catchtable.store.service.BusinessHourService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
+import java.util.stream.IntStream;
 
 @Service
 @RequiredArgsConstructor
@@ -38,7 +40,34 @@ public class ReservationAvailabilityService {
     public AvailabilityResponse getAvailability(Long storeId, LocalDate date, int partySize) {
         validatePartySize(partySize);
         Store store = findStore(storeId);
-        OffsetDateTime nowAt = OffsetDateTime.now(clock);
+        return calculate(store,date,partySize,OffsetDateTime.now(clock));
+    }
+
+    public record CacheableDay(AvailabilityResponse response, Instant expiresAt) {}
+
+    // 수량과 첫 선점 만료 시각을 같은 스냅샷에서 읽는다. 사이에 선점 만료가 커밋되면 만료 경계를 넘긴 값을 캐시할 수 있다.
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public CacheableDay cacheableDay(Long storeId, LocalDate date, int partySize, Instant startedAt) {
+        validatePartySize(partySize);
+        Store store=findStore(storeId);
+        OffsetDateTime at=OffsetDateTime.now(clock);
+        AvailabilityResponse response=calculate(store,date,partySize,at);
+        Instant expires=startedAt.plusSeconds(2);
+        Instant midnight=at.atZoneSameInstant(STORE_ZONE).toLocalDate().plusDays(1).atStartOfDay(STORE_ZONE).toInstant();
+        if(midnight.isBefore(expires)) expires=midnight;
+        for(var slot:response.slots()) {
+            Instant cutoff=slot.reservationStartAt().minusMinutes(store.getBookingDeadlineMinutes()).toInstant();
+            if(cutoff.isBefore(expires)) expires=cutoff;
+        }
+        if(!response.slots().isEmpty()) {
+            var expiry=storeTableRepository.firstHoldExpiry(storeId,at);
+            if(expiry.isPresent() && expiry.get().isBefore(expires)) expires=expiry.get();
+        }
+        return new CacheableDay(response,expires);
+    }
+
+    private AvailabilityResponse calculate(Store store,LocalDate date,int partySize,OffsetDateTime nowAt) {
+        Long storeId=store.getId();
         LocalDateTime now = nowAt.atZoneSameInstant(STORE_ZONE).toLocalDateTime();
         // 오늘부터 bookingOpenDays일 뒤까지 포함한다. 범위 밖은 빈 목록이 아니라 잘못된 요청이다.
         if (date.isBefore(now.toLocalDate()) || date.isAfter(now.toLocalDate().plusDays(store.getBookingOpenDays()))) {
@@ -47,7 +76,7 @@ public class ReservationAvailabilityService {
 
         LocalDateTime dayStart = date.atStartOfDay();
         LocalDateTime dayEnd = date.plusDays(1).atStartOfDay();
-        List<AvailabilityResponse.Slot> slots = new ArrayList<>();
+        List<OffsetDateTime> candidates = new ArrayList<>();
         // 전날 밤 영업이 자정을 넘긴 경우 조회 날짜의 새벽 슬롯도 포함한다.
         List<OpeningWindow> windows = new ArrayList<>(businessHourService.getOpeningWindows(storeId, date.minusDays(1)));
         windows.addAll(businessHourService.getOpeningWindows(storeId, date));
@@ -63,13 +92,14 @@ public class ReservationAvailabilityService {
                     continue;
                 }
                 OffsetDateTime startAt = start.atZone(STORE_ZONE).toOffsetDateTime();
-                long count = storeTableRepository.countAvailable(storeId, partySize, startAt,
-                        startAt.plusMinutes(store.getReservationDurationMinutes()), nowAt);
-                slots.add(new AvailabilityResponse.Slot(startAt, count, count > 0));
+                candidates.add(startAt);
             }
         }
-        List<AvailabilityResponse.Slot> ordered = slots.stream().distinct()
-                .sorted(Comparator.comparing(AvailabilityResponse.Slot::reservationStartAt))
+        List<OffsetDateTime> starts = candidates.stream().distinct().sorted().toList();
+        List<Long> counts = storeTableRepository.countAvailableBySlots(storeId, partySize, starts,
+                store.getReservationDurationMinutes(), nowAt);
+        List<AvailabilityResponse.Slot> ordered = IntStream.range(0, starts.size())
+                .mapToObj(i -> new AvailabilityResponse.Slot(starts.get(i), counts.get(i), counts.get(i) > 0))
                 .toList();
         return new AvailabilityResponse(storeId, date, partySize, ordered);
     }
@@ -86,6 +116,7 @@ public class ReservationAvailabilityService {
 
     // 단건 가용 수량 조회와 예약 생성에 같은 시간·영업 규칙을 적용한다.
     public void validateBookable(Store store, OffsetDateTime startAt, OffsetDateTime now) {
+        store.validateManaged();
         if (!startAt.isAfter(now)) {
             throw badRequest("예약 시작 시각은 현재 시각 이후여야 합니다.");
         }
@@ -104,8 +135,10 @@ public class ReservationAvailabilityService {
     }
 
     private Store findStore(Long storeId) {
-        return storeRepository.findById(storeId)
+        Store store = storeRepository.findById(storeId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "매장을 찾을 수 없습니다."));
+        store.validateManaged();
+        return store;
     }
 
     private static void validatePartySize(int partySize) {

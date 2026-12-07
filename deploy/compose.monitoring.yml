@@ -1,0 +1,70 @@
+services:
+  app:
+    environment:
+      MANAGEMENT_SERVER_PORT: "8081"
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: "health,info,prometheus"
+      SPRING_PROFILES_INCLUDE: monitoring
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    restart: unless-stopped
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+
+  # 서버(EC2) CPU·메모리·디스크·네트워크. Docker Desktop에서는 Docker가 쓰는 Linux VM 값을 보여준다.
+  node-exporter:
+    image: prom/node-exporter:v1.13.1
+    restart: unless-stopped
+    pid: host
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/rootfs
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    mem_limit: 64m
+
+  # PostgreSQL 연결 수·트랜잭션·락·캐시 적중률. 앱과 같은 DB 계정을 쓴다.
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_URI: postgres:5432/${DB_NAME:-catchtable}?sslmode=disable
+      DATA_SOURCE_USER: ${DB_USERNAME:-catchtable}
+      DATA_SOURCE_PASS: ${DB_PASSWORD}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 64m
+
+  # Redis 메모리·적중률·클라이언트 수
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.99.0
+    restart: unless-stopped
+    environment:
+      REDIS_ADDR: redis://redis:6379
+    mem_limit: 64m
+
+  grafana:
+    image: grafana/grafana:13.3.1
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD를 설정하세요}
+      # 비즈니스 대시보드의 읽기 전용 DB 계정. 비어 있으면 비즈니스 대시보드만 연결 오류가 난다
+      GRAFANA_DB_USER: ${GRAFANA_DB_USER:-grafana_reader}
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:-}
+      GRAFANA_DB_NAME: ${DB_NAME:-catchtable}
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+
+volumes:
+  prometheus-data:
+  grafana-data:

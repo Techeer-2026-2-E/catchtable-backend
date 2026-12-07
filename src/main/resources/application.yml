@@ -11,6 +11,10 @@ spring:
     username: ${DB_USERNAME:catchtable}
     password: ${DB_PASSWORD:catchtable}
     driver-class-name: org.postgresql.Driver
+    hikari:
+      # 끝나지 않는 쿼리가 연결을 무기한 쥐지 않게 하는 안전망. 잠금 대기도 포함한다.
+      # 웨이팅 묶음 잠금 상한(5초)보다 충분히 길게 두어 정상 경로의 동작은 바꾸지 않는다(work-log/329-availability-fallback-guard.md).
+      connection-init-sql: SET statement_timeout = '30s'
 
   jpa:
     hibernate:
@@ -24,12 +28,60 @@ spring:
     enabled: true
     baseline-on-migrate: true
     locations: classpath:db/migration
+    # 계정을 지정하면 Boot가 Flyway 전용 연결(풀 아님)을 따로 만든다. 앱 풀의 statement_timeout이 마이그레이션에 걸리지 않는다.
+    user: ${spring.datasource.username}
+    password: ${spring.datasource.password}
+
+# Toss Payments (시크릿 키는 환경변수로만 주입)
+toss:
+  secret-key: ${TOSS_SECRET_KEY:}
+  base-url: ${TOSS_BASE_URL:https://api.tosspayments.com}
+  connect-timeout: ${TOSS_CONNECT_TIMEOUT:5s}
+  read-timeout: ${TOSS_READ_TIMEOUT:30s}
+  call-timeout: ${TOSS_CALL_TIMEOUT:35s}
+  max-concurrent-calls: ${TOSS_MAX_CONCURRENT_CALLS:8} # immediate rejection, no in-memory queue
+
+# 학습용 호출 알림. simulation은 외부 API 호출이나 비용이 없다.
+alimtalk:
+  enabled: ${ALIMTALK_ENABLED:false}
+  mode: ${ALIMTALK_MODE:simulation}
+  solapi:
+    base-url: ${SOLAPI_BASE_URL:https://api.solapi.com}
+    api-key: ${SOLAPI_API_KEY:}
+    api-secret: ${SOLAPI_API_SECRET:}
+    channel-id: ${SOLAPI_CHANNEL_ID:}
+    template-id: ${SOLAPI_TEMPLATE_ID:}
+    webhook-secret: ${SOLAPI_WEBHOOK_SECRET:}
+    sender-number: ${SOLAPI_SENDER_NUMBER:}
+
+# 웹 푸시 VAPID 키(P-256, base64url). 둘 중 하나라도 비면 웹 푸시를 끄고 앱은 정상 기동한다.
+webpush:
+  public-key: ${WEBPUSH_VAPID_PUBLIC_KEY:}
+  private-key: ${WEBPUSH_VAPID_PRIVATE_KEY:}
+  subject: ${WEBPUSH_VAPID_SUBJECT:mailto:admin@example.com}
+
+# 매장 키워드 검색 엔진: postgres(기본) | opensearch. opensearch여도 장애 시 DB 검색으로 대체
+catchtable:
+  search:
+    engine: ${SEARCH_ENGINE:postgres}
+    opensearch:
+      url: ${OPENSEARCH_URL:http://localhost:9200}
+      alias: stores
+      connect-timeout: 1s
+      read-timeout: 2s
+      entered-store-boost: 1.1   # 입점 매장 관련도 배수
+      failure-cooldown: 30s      # 검색 실패 후 DB 검색만 쓰는 시간
 
 management:
   endpoints:
     web:
       exposure:
         include: health, info
+  endpoint:
+    health:
+      status:
+        # Redis 장애 중에도 PG 경로로 동작한다. DEGRADED는 200으로 응답하고 UP보다 먼저 드러난다.
+        order: DOWN, OUT_OF_SERVICE, DEGRADED, UP, UNKNOWN
 
 logging:
   level:

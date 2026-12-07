@@ -6,9 +6,11 @@ import com.catchtable.member.entity.Member;
 import com.catchtable.notification.dto.CustomerNotificationEvent;
 import com.catchtable.notification.dto.NotificationType;
 import com.catchtable.reservation.dto.CreateReservationRequest;
+import com.catchtable.reservation.dto.RefundPreviewResponse;
 import com.catchtable.reservation.dto.ReservationHoldResponse;
 import com.catchtable.reservation.dto.ReservationResponse;
 import com.catchtable.reservation.entity.Reservation;
+import com.catchtable.reservation.entity.CancellationActor;
 import com.catchtable.reservation.entity.ReservationStatus;
 import com.catchtable.reservation.repository.ReservationRepository;
 import com.catchtable.store.entity.Store;
@@ -17,12 +19,14 @@ import com.catchtable.store.repository.StoreRepository;
 import com.catchtable.store.repository.StoreTableRepository;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Clock;
@@ -40,10 +44,26 @@ public class ReservationService {
     private final EntityManager entityManager;
     private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
+    private final ReservationRefundService refundService;
+    private final ObjectProvider<ReservationDepositTermsReader> depositTermsReader;
 
     public ReservationResponse getReservation(Long memberId, Long reservationId) {
         return ReservationResponse.from(reservationRepository.findByIdAndMember_Id(reservationId, memberId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESERVATION_NOT_FOUND)), OffsetDateTime.now(clock));
+    }
+
+    // 예약 변경과 누적 환불액을 같은 DB 스냅샷에서 읽는다. 조회는 어떤 상태도 바꾸지 않는다.
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public RefundPreviewResponse getRefundPreview(Long memberId, Long reservationId) {
+        Reservation reservation = reservationRepository.findByIdAndMember_Id(reservationId, memberId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESERVATION_NOT_FOUND));
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        if (reservation.getStatus() != ReservationStatus.CONFIRMED || reservation.getCheckedInAt() != null
+                || !now.isBefore(reservation.getReservationStartAt())) {
+            throw new BusinessException(ErrorCode.RESERVATION_NOT_CANCELLABLE);
+        }
+
+        return refundService.preview(reservation, now);
     }
 
     @Transactional
@@ -91,12 +111,17 @@ public class ReservationService {
         }
         Store store = storeRepository.findByIdForShare(request.storeId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "매장을 찾을 수 없습니다."));
+        ReservationDepositTermsReader.Terms depositTerms = readDepositTerms(store);
 
         // 설정 변경을 기다렸다면, 잠금을 얻은 시각으로 예약 마감 여부를 다시 판단한다.
         OffsetDateTime now = OffsetDateTime.now(clock);
         availabilityService.validateBookable(store, request.reservationStartAt(), now);
         OffsetDateTime reservationEndAt = request.reservationStartAt()
                 .plusMinutes(store.getReservationDurationMinutes());
+
+        if (!hold && depositTerms.depositEnabled()) {
+            throw new BusinessException(ErrorCode.RESERVATION_PAYMENT_REQUIRED);
+        }
 
         // 주기 정리 전에도 만료 선점을 반환하고 재배정한다.
         reservationRepository.expireHolds(store.getId(), now);
@@ -113,15 +138,34 @@ public class ReservationService {
 
         // 조회 직후 발생한 동시 예약도 DB의 시간 중복 제약에서 최종 차단한다.
         try {
-            Reservation reservation = hold
-                    ? Reservation.held(member, store, table.getId(), request.reservationStartAt(),
-                            reservationEndAt, request.partySize(), now)
-                    : Reservation.confirmed(member, store, table.getId(), request.reservationStartAt(),
-                            reservationEndAt, request.partySize(), now);
+            Reservation reservation;
+            if (hold && depositTerms.depositEnabled()) {
+                reservation = Reservation.held(member, store, table.getId(), request.reservationStartAt(),
+                        reservationEndAt, request.partySize(), now, depositTerms.amount(), depositTerms.refundPolicy());
+            } else if (hold) {
+                reservation = Reservation.held(member, store, table.getId(), request.reservationStartAt(),
+                        reservationEndAt, request.partySize(), now);
+            } else {
+                reservation = Reservation.confirmed(member, store, table.getId(), request.reservationStartAt(),
+                        reservationEndAt, request.partySize(), now);
+            }
             return reservationRepository.saveAndFlush(reservation);
         } catch (DataIntegrityViolationException exception) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "예약 가능한 테이블이 없습니다.", exception);
         }
+    }
+
+    private ReservationDepositTermsReader.Terms readDepositTerms(Store lockedStore) {
+        try {
+            ReservationDepositTermsReader reader = depositTermsReader.getIfAvailable();
+            // 리더가 없는 구성에서는 승인된 기존 무료 예약·일반 선점 동작을 유지한다.
+            if (reader == null) return new ReservationDepositTermsReader.Terms(false, 0, null);
+            ReservationDepositTermsReader.Terms terms = reader.read(lockedStore);
+            if (terms != null) return terms;
+        } catch (RuntimeException exception) {
+            throw new BusinessException(ErrorCode.RESERVATION_DEPOSIT_TERMS_UNAVAILABLE);
+        }
+        throw new BusinessException(ErrorCode.RESERVATION_DEPOSIT_TERMS_UNAVAILABLE);
     }
 
     @Transactional
@@ -133,13 +177,16 @@ public class ReservationService {
         {
             return ReservationResponse.from(reservation, OffsetDateTime.now(clock));
         }
+        OffsetDateTime now = OffsetDateTime.now(clock);
         try{
-            reservation.cancelByCustomer(OffsetDateTime.now(clock));
+            refundService.requireNoInFlight(reservation);
+            reservation.cancelByCustomer(now);
         }
         catch(IllegalStateException exception)
         {
             throw new BusinessException(ErrorCode.RESERVATION_NOT_CANCELLABLE);
         }
+        refundService.requireRefundCompleted(reservation, CancellationActor.CUSTOMER, now);
         eventPublisher.publishEvent(new CustomerNotificationEvent(
                 memberId,
                 NotificationType.RESERVATION_CANCELED,
