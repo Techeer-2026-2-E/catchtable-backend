@@ -10,6 +10,7 @@ import com.catchtable.store.service.BusinessHourService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -44,6 +45,8 @@ public class ReservationAvailabilityService {
 
     public record CacheableDay(AvailabilityResponse response, Instant expiresAt) {}
 
+    // 수량과 첫 선점 만료 시각을 같은 스냅샷에서 읽는다. 사이에 선점 만료가 커밋되면 만료 경계를 넘긴 값을 캐시할 수 있다.
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public CacheableDay cacheableDay(Long storeId, LocalDate date, int partySize, Instant startedAt) {
         validatePartySize(partySize);
         Store store=findStore(storeId);
