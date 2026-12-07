@@ -47,8 +47,8 @@ for t in sorted(buckets):
 pg = []
 for line in open(f'{out}/pg.txt'):
     parts = line.strip().split('|')
-    if len(parts) == 4: pg.append((parts[0], int(parts[1]), int(parts[2]), int(parts[3])))
-fail_at = open(f'{out}/fail_at').read().strip()
+    if len(parts) == 4: pg.append((float(parts[0]), int(parts[1]), int(parts[2]), int(parts[3])))
+fail_at = float(open(f'{out}/fail_at').read())  # 자정을 넘겨도 맞도록 절대 시각(epoch 초)으로 비교
 before = [p for p in pg if p[0] < fail_at]; after = [p for p in pg if p[0] >= fail_at]
 summary['pg'] = {'samples': len(pg),
                  'healthy_max_active': max((p[1] for p in before), default=None), 'healthy_max_busy': max((p[2] for p in before), default=None),

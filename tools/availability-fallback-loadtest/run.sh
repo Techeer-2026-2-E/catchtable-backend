@@ -83,14 +83,14 @@ run() {
   echo "apps=$n jar=$jar fail=$fail rate=$rate sha=$(shasum -a 256 jars/$jar.jar | cut -c1-16) start=$(date +%FT%T%z)" > $out/meta
   # 0.1초마다 새 psql로 표본을 남긴다(별도 DB에 접속해 표본 연결 자신은 세지 않는다).
   docker exec $PG rm -f /tmp/ctafg-stop
-  docker exec $PG sh -c 'while [ ! -f /tmp/ctafg-stop ]; do psql -U catchtable -d postgres -Atc "SELECT to_char(clock_timestamp(),'"'"'HH24:MI:SS.MS'"'"'),
+  docker exec $PG sh -c 'while [ ! -f /tmp/ctafg-stop ]; do psql -U catchtable -d postgres -Atc "SELECT extract(epoch FROM clock_timestamp()),
       count(*) FILTER (WHERE state='"'"'active'"'"'), count(*) FILTER (WHERE state<>'"'"'idle'"'"'), count(*)
       FROM pg_stat_activity WHERE datname='"'"'ctafg_run'"'"' AND backend_type='"'"'client backend'"'"'"; sleep 0.1; done' > $out/pg.txt 2>/dev/null &
   local sampler=$!
   k6run $out run "$(app_urls "$n")" "$rate" &
   local k6=$!
   sleep 26 # k6 컨테이너 기동 지연을 감안해 정상 구간(10~25초)과 장애 구간(27초~) 사이에 장애를 넣는다
-  date +%T > $out/fail_at
+  python3 -c 'import time; print(time.time())' > $out/fail_at # 표본과 같은 절대 시각(초)
   if [ "$fail" = refuse ]; then docker exec $RD pkill redis-server; else docker pause $RD >/dev/null; fi
   wait $k6 || true
   for i in $(seq 1 "$n"); do
