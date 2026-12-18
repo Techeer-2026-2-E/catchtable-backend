@@ -128,12 +128,24 @@ class NotificationReplayTest {
         assertThat(ids).containsExactly(String.valueOf(lateCommit)).doesNotContain(String.valueOf(old));
     }
 
+    // Last-Event-ID 0(알림이 없던 회원의 connect id)도 최근 100건 상한을 지킨다
+    @Test
+    void zeroMeansTheLatestHundred() {
+        long last = 0;
+        for (int i = 0; i < 105; i++) last = inbox(NotificationType.RESERVATION_CANCELED, OffsetDateTime.now().minusHours(1));
+        List<Long> ids = replayer.missed(member, 0).stream().map(n -> Long.parseLong(n.get("eventId").asText())).toList();
+        assertThat(ids).hasSize(NotificationReplayer.LIMIT).isSorted().last().isEqualTo(last);
+        assertThat(replayer.connectId(member, null)).isEqualTo(String.valueOf(last)); // 첫 연결: 현재 최대 id
+        assertThat(replayer.connectId(member, 0L)).isEqualTo("0");                    // 재접속: 받은 기준 그대로
+    }
+
     @Test
     void lastEventIdComesFromTheHeaderThenTheQuery() {
         assertThat(NotificationReplayer.lastEventId("12", "5")).isEqualTo(12L);
         assertThat(NotificationReplayer.lastEventId("3f2c9a1e-0000-0000-0000-000000000000", "5")).isEqualTo(5L);
         assertThat(NotificationReplayer.lastEventId(null, null)).isNull();
-        assertThat(NotificationReplayer.lastEventId("0", "abc")).isNull();
+        assertThat(NotificationReplayer.lastEventId("0", "abc")).isZero(); // 알림함이 비어 있던 회원의 connect id
+        assertThat(NotificationReplayer.lastEventId("-1", "abc")).isNull();
     }
 
     @Test

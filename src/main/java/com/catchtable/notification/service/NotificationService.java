@@ -45,7 +45,10 @@ public class NotificationService {
             cluster.register(memberId); // 다른 앱이 만든 이 수신자의 작업을 이 앱이 가져가게 한다
             replayer.replayAsync(memberId, lastEventId, emitter); // 실시간 대상에 들어간 뒤라 그 사이 알림도 빠지지 않는다
         }, remove);
-        send(memberId, emitter, SseEmitter.event().name("connect").data("connected"));
+        var connect = SseEmitter.event();
+        String connectId = replayer.connectId(memberId, lastEventId); // N2: 재접속 기준. 꺼져 있으면 id 없음(기존)
+        if (connectId != null) connect.id(connectId);
+        send(memberId, emitter, connect.name("connect").data("connected"));
 
         return emitter;
     }
