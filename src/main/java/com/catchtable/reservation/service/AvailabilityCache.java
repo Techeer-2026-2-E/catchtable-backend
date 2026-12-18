@@ -78,7 +78,12 @@ public class AvailabilityCache {
     private final boolean enabled;
     private final boolean localFirst;
     // Last published invalidation this app applied to its local copy. Starts at 0: the first drain replays the retained rows.
-    private long localSeen;
+    private volatile long localSeen;
+    // Per store, the newest invalidation applied to the local copy. A value computed or fetched before that change can
+    // be remembered after the eviction ran; these let remember() notice and drop it. Kept 10s, then summarised below.
+    private record Evicted(long seq,Instant at) {}
+    private final ConcurrentHashMap<Long,Evicted> evictedStores=new ConcurrentHashMap<>();
+    private volatile long forgottenThrough;
     // Redis outage only: an expired local copy may still answer for this long while one background refresh per key runs.
     private final Duration staleFor;
     // When this app last finished reading the invalidation feed. Stale copies are served only while it is current.
@@ -172,6 +177,7 @@ public class AvailabilityCache {
         if(!enabled) return new Read(AvailabilityReadPool.read(()->source.getAvailability(store,date,party)),null);
         if(party<1) return new Read(source.getAvailability(store,date,party),null); // same 400 as the uncached path
         Query query=new Query(store,date,party);
+        long seen=localSeen; // before any read, so every change this value may miss is newer than it
         if(localFirst) {
             Local cached=fresh(query);
             if(cached!=null) {
@@ -209,7 +215,7 @@ public class AvailabilityCache {
                 if(value!=null && value.storeId()!=null && value.storeId()==store && date.equals(value.date()) && value.partySize()==party && value.slots()!=null) {
                     metrics.counter("availability.cache.hit").increment();
                     // TTL was read after `asked`, so the copy never outlives the Redis value.
-                    if(localFirst && lookup.ttl()>0) remember(query,value,asked.plusMillis(lookup.ttl()));
+                    if(localFirst && lookup.ttl()>0) remember(query,value,asked.plusMillis(lookup.ttl()),seen);
                     return new Read(value,lookup.json());
                 }
             } catch(JsonProcessingException bad) {
@@ -248,6 +254,7 @@ public class AvailabilityCache {
                 throw new CompletionException(e.getCause());
             }
         }
+        long seen=localSeen; // before the DB snapshot, so every change it may miss is newer than it
         boolean permit=false;
         try {
             AvailabilityResponse value;
@@ -267,13 +274,13 @@ public class AvailabilityCache {
                 metrics.counter("availability.cache.bypass").increment();
                 var day=AvailabilityReadPool.read(()->source.cacheableDay(query.store(),query.date(),query.party(),clock.instant()));
                 value=day.response();
-                remember(query,value,day.expiresAt());
+                remember(query,value,day.expiresAt(),seen);
             } else {
                 Instant start=clock.instant();
                 metrics.counter("availability.cache.compute").increment();
                 var day=AvailabilityReadPool.read(()->source.cacheableDay(query.store(),query.date(),query.party(),start));
                 value=day.response();
-                if(localFirst) remember(query,value,day.expiresAt());
+                if(localFirst) remember(query,value,day.expiresAt(),seen);
                 if(clock.instant().isBefore(day.expiresAt())) {
                     try {
                         String body=json.writeValueAsString(value);
@@ -314,14 +321,25 @@ public class AvailabilityCache {
         return cached!=null && clock.instant().isBefore(cached.expiresAt()) ? cached : null;
     }
 
-    private void remember(Query query,AvailabilityResponse value,Instant expiresAt) {
-        if(clock.instant().isBefore(expiresAt)) local.put(query,new Local(value,expiresAt));
+    private void remember(Query query,AvailabilityResponse value,Instant expiresAt,long seen) {
+        if(!clock.instant().isBefore(expiresAt)) return;
+        Local copy=new Local(value,expiresAt);
+        local.put(query,copy);
+        // Checked after the put: either this sees the eviction's record, or that eviction's removal runs after the put.
+        if(invalidatedSince(query.store(),seen)) local.asMap().remove(query,copy);
+    }
+
+    private boolean invalidatedSince(long store,long seen) {
+        if(seen<forgottenThrough) return true; // too old to tell which stores changed since: do not keep it
+        Evicted last=evictedStores.get(store);
+        return last!=null && last.seq()>seen;
     }
 
     boolean cachedLocally(long store,LocalDate date,int party) { return fresh(new Query(store,date,party))!=null; }
 
-    // Expired but within the stale window, and the invalidation feed was read within the last second: an invalidated
-    // copy has already been removed (up to the same ~0.1s feed delay as local-first), so it cannot come back here.
+    // Expired but within the stale window, and the invalidation feed was read within the last second. An invalidated copy
+    // has been removed, and remember() drops values read before a change it already applied, so neither comes back
+    // here. What remains is the feed's own delay (~0.1s, as with local-first).
     private Local servableStale(Query query) {
         Local cached=local.getIfPresent(query);
         Instant now=clock.instant(),current=localCurrentAt;
@@ -437,13 +455,23 @@ public class AvailabilityCache {
             rows=published(localSeen,1024);
             if(rows.isEmpty()) break;
             var dates=new java.util.HashMap<Long,java.util.Set<String>>();
-            for(var row:rows) dates.computeIfAbsent(row.store(),k->new java.util.HashSet<>()).addAll(List.of(row.scopes()));
+            for(var row:rows) {
+                dates.computeIfAbsent(row.store(),k->new java.util.HashSet<>()).addAll(List.of(row.scopes()));
+                evictedStores.put(row.store(),new Evicted(row.seq(),asOf)); // rows are in seq order, so the last one stays
+            }
+            // After recording the stores, so a remember() racing with this pass is caught by one side or the other.
             local.asMap().keySet().removeIf(q->{
                 var scopes=dates.get(q.store());
                 return scopes!=null && (scopes.contains("*") || scopes.contains(q.date().toString()));
             });
             localSeen=rows.getLast().seq();
         } while(rows.size()==1024);
+        Instant forget=asOf.minusSeconds(10);
+        evictedStores.entrySet().removeIf(e->{
+            if(!e.getValue().at().isBefore(forget)) return false;
+            forgottenThrough=Math.max(forgottenThrough,e.getValue().seq());
+            return true;
+        });
         localCurrentAt=asOf;
     }
 }
