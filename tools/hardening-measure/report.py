@@ -48,6 +48,7 @@ COLS = {
                     + [(f'{ph}_pg_max_active', f'summary.pg.{ph}.max_active') for ph in ('healthy', 'outage', 'recovery')]
                     + [(f'{ph}_hikari_active_max', f'summary.prom.{ph}.hikari_active_max') for ph in ('healthy', 'outage', 'recovery')]
                     + [(f'{ph}_hikari_pending_max', f'summary.prom.{ph}.hikari_pending_max') for ph in ('healthy', 'outage', 'recovery')]
+                    + [(f'{ph}_hikari_by_pool', f'summary.prom.{ph}.hikari_active_max_by_pool') for ph in ('healthy', 'outage', 'recovery')]
                     + [(f'{ph}_{m}', f'summary.prom.{ph}.{m}') for ph in ('outage', 'recovery') for m in ('local_hit', 'local_hit_ratio', 'bypass', 'busy', 'compute', 'hit')],
     'notification': [(f'{s}_{k}', f'{s}.{p}') for s in ('connected-10', 'connected-100', 'connected-500', 'churn-100', 'offline-100') for k, p in
                      (('calls', 'calls'), ('call_status', 'call_status'), ('call_http_p95_ms', 'call_http_ms.p95'), ('call_http_p99_ms', 'call_http_ms.p99'),
@@ -67,9 +68,9 @@ KEY = {
                 'rejected_429_first_resp_p95_ms', 'issued_while_429', 'other_store_during_errors', 'other_store_during_first_p95_ms',
                 'other_store_after_errors', 'other_store_after_first_p95_ms'],
     'redis-outage': ['healthy_p95_ms', 'healthy_p99_ms', 'healthy_hikari_active_max', 'healthy_hikari_pending_max', 'outage_rate_503', 'outage_rate_non200', 'outage_p50_ms', 'outage_p95_ms', 'outage_p99_ms', 'outage_max_ms', 'outage_dropped',
-                     'outage_write_non_failure_ratio', 'outage_pg_max_active', 'outage_hikari_active_max', 'outage_hikari_pending_max', 'outage_local_hit_ratio',
+                     'outage_write_non_failure_ratio', 'outage_pg_max_active', 'outage_hikari_active_max', 'outage_hikari_pending_max', 'outage_hikari_by_pool', 'outage_local_hit_ratio',
                      'recovery_rate_503', 'recovery_p95_ms', 'recovery_p99_ms', 'recovery_max_ms', 'recovery_pg_max_active', 'recovery_hikari_active_max',
-                     'recovery_hikari_pending_max', 'recovery_write_non_failure_ratio'],
+                     'recovery_hikari_pending_max', 'recovery_hikari_by_pool', 'recovery_write_non_failure_ratio'],
     'notification': [f'{s}_{k}' for s in ('connected-10', 'connected-100', 'connected-500', 'churn-100', 'offline-100')
                      for k in ('loss_ratio', 'call_http_p95_ms', 'recv_p95_ms', 'outbox_max_age_s', 'alimtalk_ratio', 'push_jobs')],
 }
