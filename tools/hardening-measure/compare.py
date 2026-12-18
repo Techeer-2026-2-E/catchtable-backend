@@ -30,8 +30,12 @@ def cell(variant, cond, col):
 
 
 conds = sorted({c for v, c in groups if v in variants})
+NOTES = {'waiting': ['`number_event_n`, `event_before_poll`은 번호 발급 이벤트가 다음 재조회보다 먼저 도착한 구독자 수다. '
+                     '`event_any`, `issue_to_event_*`가 없는 회차(4864dff 첫 측정까지)는 부하 생성기가 재조회로 번호를 받으면 구독을 바로 닫아 늦은 이벤트를 세지 못했다.',
+                     '구독자는 폭주 고객의 20%(`sse_subscribers`), 그중 202를 받은 수는 `sse_subscribers_accepted`다.']}
 out = [f'# {topic} 전후 비교: {variants[0]} / {variants[1]} / {variants[2]}', '',
        '칸은 세 회차의 중앙값 (최소~최대). "도입 전"은 origin/dev(또는 지정한 기준) JAR, "끔"과 "켬"은 같은 feat/hardening JAR의 스위치 끔·켬이다.', '']
+out += [f'- {n}' for n in NOTES.get(topic, [])] + ([''] if topic in NOTES else [])
 for col in metrics:
     out += [f'## {col}', '', '| 조건 | 도입 전 | 끔 | 켬 |', '| --- | --- | --- | --- |']
     out += [f'| {c} | ' + ' | '.join(cell(v, c, col) for v in variants) + ' |' for c in conds]
