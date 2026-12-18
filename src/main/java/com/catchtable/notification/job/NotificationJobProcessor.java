@@ -38,9 +38,16 @@ public class NotificationJobProcessor {
         List<String> kindNames = kinds.stream().map(Enum::name).toList();
         List<NotificationJob> claimed = new ArrayList<>();
 
-        List<NotificationJob> candidates = cluster.enabled()
-                ? repository.lockClaimableRouted(kindNames, now, limit, cluster.instanceId())
-                : repository.lockClaimable(kindNames, now, limit);
+        // lease가 지난 작업(멈춘 시도)을 먼저, 남은 자리에 새 작업. 둘 다 부분 인덱스로 id 순서를 바로 읽는다
+        List<NotificationJob> candidates = new ArrayList<>(cluster.enabled()
+                ? repository.lockExpiredRouted(kindNames, now, limit, cluster.instanceId())
+                : repository.lockExpired(kindNames, now, limit));
+        if (candidates.size() < limit) {
+            int rest = limit - candidates.size();
+            candidates.addAll(cluster.enabled()
+                    ? repository.lockPendingRouted(kindNames, now, rest, cluster.instanceId())
+                    : repository.lockPending(kindNames, now, rest));
+        }
         for (NotificationJob job : candidates) {
             // 멈췄던 REFRESH·QUEUE인데 같은 매장에 새 PENDING이 있으면, 그쪽이 최신 상태를 보낸다
             if (job.getStatus() == NotificationJobStatus.PROCESSING && hasNewerPending(job)) {
@@ -87,9 +94,23 @@ public class NotificationJobProcessor {
         }
     }
 
+    public record Completion(Long jobId, int attempt, NotificationJobResult result) {}
+
     // NOTIFY 결과 기록
     @Transactional
     public void complete(Long jobId, int attempt, NotificationJobResult result) {
+        record(jobId, attempt, result);
+    }
+
+    // NOTIFY 묶음 결과를 한 TX에 기록한다. 결과마다 연결을 빌리면 연결 풀이 붐빌 때 레인 처리량이
+    // "동시 처리 수 ÷ 연결 대기 시간"으로 떨어진다 (측정: 초당 약 2건). id 순서로 잠가 순서를 일정하게 한다
+    @Transactional
+    public void completeAll(List<Completion> completions) {
+        completions.stream().sorted(java.util.Comparator.comparing(Completion::jobId))
+                .forEach(c -> record(c.jobId(), c.attempt(), c.result()));
+    }
+
+    private void record(Long jobId, int attempt, NotificationJobResult result) {
         repository.findByIdAndAttemptCountAndStatus(jobId, attempt, NotificationJobStatus.PROCESSING)
                 .ifPresent(job -> {
                     job.complete(result, OffsetDateTime.now(clock));
