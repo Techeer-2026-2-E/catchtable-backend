@@ -2,6 +2,7 @@ package com.catchtable.notification.controller;
 
 import com.catchtable.global.auth.LoginMember;
 import com.catchtable.notification.dto.NotificationInboxResponse;
+import com.catchtable.notification.dto.NotificationAckRequest;
 import com.catchtable.notification.dto.NotificationReadRequest;
 import com.catchtable.notification.dto.NotificationUnreadResponse;
 import com.catchtable.notification.service.NotificationInboxService;
@@ -11,6 +12,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -45,6 +47,16 @@ public class UserNotificationInboxController {
             @LoginMember Long memberId,
             @Valid @RequestBody NotificationReadRequest request) {
         inboxService.markRead(memberId, request.lastId());
+        return ResponseEntity.noContent().build();
+    }
+
+    /** 수신 확인 (N3 단계적 전달). 처음 한 번만 기록하고 다시 보내도 204. 없거나 남의 알림이면 404 */
+    @PostMapping("/{notificationId}/ack")
+    public ResponseEntity<Void> ack(
+            @LoginMember Long memberId,
+            @PathVariable Long notificationId,
+            @RequestBody(required = false) NotificationAckRequest request) {
+        inboxService.ack(memberId, notificationId, request == null ? null : request.channel());
         return ResponseEntity.noContent().build();
     }
 

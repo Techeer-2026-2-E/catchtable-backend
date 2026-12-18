@@ -29,6 +29,7 @@ public class NotificationJobProcessor {
     private final Clock clock;
     private final NotificationJobMetrics metrics;
     private final NotificationCluster cluster;
+    private final NotificationStages stages;
 
     // 가져갈 작업을 잠그고 PROCESSING으로 바꾼 뒤 커밋. 반환된 작업만 보내면 된다
     @Transactional
@@ -50,6 +51,7 @@ public class NotificationJobProcessor {
             job.claim(now, lease);
             if (job.hasExceededAttempts(maxAttempts)) {
                 job.fail(now);
+                stages.finished(job);
                 recordAfterCommit(job);
                 continue;
             }
@@ -70,6 +72,7 @@ public class NotificationJobProcessor {
         repository.findByIdAndAttemptCountAndStatus(jobId, attempt, NotificationJobStatus.PROCESSING)
                 .ifPresent(job -> {
                     job.complete(result, OffsetDateTime.now(clock));
+                    stages.finished(job); // 같은 TX에서 다음 단계(웹 푸시·알림톡) 실행 시각을 정한다 (N3)
                     recordAfterCommit(job);
                 });
     }
