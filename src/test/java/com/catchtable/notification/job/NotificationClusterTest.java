@@ -42,6 +42,7 @@ class NotificationClusterTest {
     @Autowired TransactionTemplate tx;
     @Autowired NotificationJobRepository jobs;
     @Autowired NotificationJobMetrics metrics;
+    @Autowired NotificationStages stages;
     @Autowired NotificationJobSender contextSender;
     @Autowired DataSourceProperties dataSource;
 
@@ -235,7 +236,7 @@ class NotificationClusterTest {
 
     // 실제 앱처럼 claim·결과 기록이 각각 TX 하나에서 돈다
     private NotificationJobProcessor processor(NotificationCluster cluster) {
-        return new NotificationJobProcessor(jobs, Clock.systemDefaultZone(), metrics, cluster) {
+        return new NotificationJobProcessor(jobs, Clock.systemDefaultZone(), metrics, cluster, stages) {
             @Override
             public ClaimBatch claim(Collection<NotificationJobKind> kinds, int limit, Duration lease, int maxAttempts) {
                 return tx.execute(s -> super.claim(kinds, limit, lease, maxAttempts));

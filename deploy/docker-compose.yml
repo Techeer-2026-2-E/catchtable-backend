@@ -83,6 +83,9 @@ services:
       # 알림 재전송. 고객 알림 SSE id를 알림함 id로 바꾸고 재연결 때 Last-Event-ID 뒤의 알림을 다시 보낸다
       # (work-log/2026-12-18-notification-replay.md). 끄면 UUID id, 재전송 없음.
       NOTIFICATION_REPLAY_ENABLED: ${NOTIFICATION_REPLAY_ENABLED:-false}
+      # 알림 단계적 전달. SSE 확인이 3초 안에 없으면 웹 푸시, 호출은 푸시 확인이 30초 안에 없으면 알림톡.
+      # NOTIFICATION_REPLAY_ENABLED=true가 필요하다(없으면 기동 실패). work-log/2026-12-18-notification-staged.md
+      NOTIFICATION_STAGED_ENABLED: ${NOTIFICATION_STAGED_ENABLED:-false}
       # 예약 가능 조회 캐시. 최대 2초 전 값을 줄 수 있다. Redis가 끊기면 DB로 계산한다. 끄려면 .env에 false.
       AVAILABILITY_CACHE_ENABLED: ${AVAILABILITY_CACHE_ENABLED:-true}
       AVAILABILITY_CACHE_URI: redis://redis:6379/0
