@@ -177,6 +177,52 @@ class LocalFirstInvalidationTest {
         }
     }
 
+    // Review L1, in the reviewer's order: the computation reads the DB, pauses, the store changes and commits, the
+    // drain evicts, the computation resumes and remembers its pre-change value, Redis is cut, the copy expires. Before
+    // the fix that copy was served stale for 5 more seconds; now remember() sees the newer invalidation and drops it.
+    @Test
+    void aValueReadBeforeAChangeAndRememberedAfterTheEvictionIsNotServedStale() throws Exception {
+        var at = new MovingClock(NOW.toInstant());
+        var meters = new SimpleMeterRegistry();
+        var cut = new java.util.concurrent.atomic.AtomicBoolean();
+        var flaky = org.mockito.Mockito.mock(RedisEndpoint.class);
+        org.mockito.Mockito.when(flaky.use(org.mockito.ArgumentMatchers.any())).thenAnswer(call -> {
+            if (cut.get()) throw new io.lettuce.core.RedisException("cut");
+            return redis.use(call.getArgument(0));
+        });
+        var read = new java.util.concurrent.CountDownLatch(1);
+        var resume = new java.util.concurrent.CountDownLatch(1);
+        var paused = new java.util.concurrent.atomic.AtomicBoolean();
+        var slow = org.mockito.Mockito.mock(ReservationAvailabilityService.class);
+        org.mockito.Mockito.when(slow.cacheableDay(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any())).thenAnswer(call -> {
+            var day = source.cacheableDay(call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3));
+            if (paused.compareAndSet(false, true)) {
+                read.countDown();
+                resume.await(5, TimeUnit.SECONDS);
+            }
+            return day;
+        });
+        var app = new AvailabilityCache(flaky, slow, json, jdbc, meters, at, true, PREFIX,
+                0, Duration.ofMillis(100), pool, true, true, Duration.ofSeconds(5), false, Duration.ofSeconds(5));
+        app.startTracking();
+        settle(app, app);
+        try (var caller = Executors.newSingleThreadExecutor()) {
+            var first = caller.submit(() -> app.get(store, DAY, 2));          // Redis miss -> DB read, then paused
+            assertThat(read.await(5, TimeUnit.SECONDS)).isTrue();
+            jdbc.update("INSERT INTO store_table (store_id, table_number, capacity, status) VALUES (?, 2, 4, 'ACTIVE')", store);
+            app.drain();                                                     // publishes and evicts; nothing cached yet
+            resume.countDown();
+            assertThat(first.get(5, TimeUnit.SECONDS).slots().getFirst().availableTableCount()).isEqualTo(1);
+        }
+        assertThat(app.cachedLocally(store, DAY, 2)).isFalse();
+        cut.set(true);
+        at.advance(Duration.ofSeconds(2));
+        app.drain();
+        assertThat(app.get(store, DAY, 2).slots().getFirst().availableTableCount()).isEqualTo(2);
+        assertThat(meters.find("availability.cache.stale.served").counter()).isNull();
+    }
+
     private static final class MovingClock extends Clock {
         private volatile java.time.Instant now;
         MovingClock(java.time.Instant now) { this.now = now; }
