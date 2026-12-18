@@ -59,7 +59,13 @@ D가 앱 3대(앱마다 CPU 1, 풀 4) 조건에서 멈춤을 다시 재현했다
 
 ## 검증
 
-- 측정 장비 사용 제한(이 맥북에서 D의 Redis 장애 측정) 때문에 작성 시점에는 빌드·테스트를 돌리지 않았다. 결과는 아래에 덧붙인다.
+- 측정 장비 사용 제한(이 맥북에서 D의 Redis 장애 측정) 때문에 작성 시점에는 빌드·테스트를 돌리지 않았다. 아래는 빌드 허용 뒤(2026-12-19 03:45) 결과다.
+- 대상 환경: 테스트 DB `catchtable_test_b`(localhost:55432), Redis localhost:56392.
+- 수정 전(main 세 파일을 테스트 커밋 1fc6270 상태로 되돌림) `./gradlew test --tests com.catchtable.notification.job.VirtualThreadPoolStallTest`: 2개 모두 실패.
+  - `dispatchReconcileDoesNotStallThePool`: `CannotGetJdbcConnectionException: Failed to obtain JDBC Connection`(연결 대기 2초 초과).
+  - `subscriptionReadyDoesNotStallThePool`: 연결을 쥔 스레드가 끝나는 데 2.008초(기준 1.5초 미만).
+- 수정 후 같은 명령: 2개 모두 통과(0.871초, 0.46초).
+- 수정 후 `./gradlew build`: 성공. 테스트 1525개, 실패 0, 오류 0, 건너뜀 0.
 
 ## 남은 점
 
