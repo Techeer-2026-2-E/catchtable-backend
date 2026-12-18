@@ -6,6 +6,7 @@ import com.catchtable.notification.entity.NotificationJobResult;
 import com.catchtable.notification.entity.NotificationJobStatus;
 import com.catchtable.notification.repository.NotificationJobRepository;
 import com.catchtable.payment.PaymentTestData;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,6 +30,7 @@ class NotificationJobAttemptTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired NotificationJobProcessor processor;
     @Autowired NotificationJobRepository jobs;
+    @Autowired MeterRegistry meters;
     private long owner;
     private long store;
 
@@ -47,6 +49,7 @@ class NotificationJobAttemptTest {
     @ParameterizedTest
     @EnumSource(NotificationJobKind.class)
     void onlyTheCurrentClaimCanRecordDelivery(NotificationJobKind kind) {
+        double sentBefore = results(kind, NotificationJobResult.SENT);
         enqueue(kind);
         NotificationJob first = claim(kind);
         expire(first);
@@ -63,6 +66,8 @@ class NotificationJobAttemptTest {
         NotificationJob recorded = jobs.findById(first.getId()).orElseThrow();
         assertThat(recorded.getResult()).isEqualTo(NotificationJobResult.SENT);
         assertThat(recorded.getStatus()).isEqualTo(NotificationJobStatus.DONE);
+        // 처리권을 잃은 시도의 기록은 세지 않는다
+        assertThat(results(kind, NotificationJobResult.SENT)).isEqualTo(sentBefore + 1);
         if (isFanout(kind)) {
             assertThat(recorded.getRecipients()).isEqualTo(1);
             assertThat(recorded.getSentCount()).isEqualTo(1);
@@ -71,6 +76,7 @@ class NotificationJobAttemptTest {
 
     @Test
     void failedAttemptsAreNotReportedAsSent() {
+        double failedBefore = results(NotificationJobKind.NOTIFY, NotificationJobResult.ATTEMPTS_EXCEEDED);
         enqueue(NotificationJobKind.NOTIFY);
         var job = claim(NotificationJobKind.NOTIFY);
         for (int n = 1; n < NotificationJobWorker.MAX_ATTEMPTS; n++) {
@@ -84,6 +90,8 @@ class NotificationJobAttemptTest {
         assertThat(exhausted.jobs()).isEmpty();
         assertThat(jobs.findById(job.getId()).orElseThrow().getResult())
                 .isEqualTo(NotificationJobResult.ATTEMPTS_EXCEEDED);
+        assertThat(results(NotificationJobKind.NOTIFY, NotificationJobResult.ATTEMPTS_EXCEEDED))
+                .isEqualTo(failedBefore + 1);
     }
 
     @ParameterizedTest
@@ -99,6 +107,12 @@ class NotificationJobAttemptTest {
         assertThat(claim(kind).getId()).isNotEqualTo(old.getId());
         finish(old, true);
         assertThat(jobs.findById(old.getId()).orElseThrow().getResult()).isEqualTo(NotificationJobResult.MERGED);
+    }
+
+    private double results(NotificationJobKind kind, NotificationJobResult result) {
+        var counter = meters.find("notification.job.results")
+                .tags("lane", NotificationJobMetrics.lane(kind), "result", result.name()).counter();
+        return counter == null ? 0 : counter.count();
     }
 
     private void enqueue(NotificationJobKind kind) {
