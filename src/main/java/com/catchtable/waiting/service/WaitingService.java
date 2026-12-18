@@ -19,6 +19,7 @@ import com.catchtable.waiting.dto.WaitingEventSnapshot;
 import com.catchtable.waiting.dto.WaitingEventReference;
 import com.catchtable.waiting.entity.WaitingEndHistory;
 import com.catchtable.waiting.entity.WaitingStatus;
+import com.catchtable.waiting.repository.WaitingBatchRepository;
 import com.catchtable.waiting.repository.WaitingEndHistoryRepository;
 import com.catchtable.waiting.repository.WaitingRepository;
 import com.catchtable.waiting.repository.WaitingReceiptRepository;
@@ -31,6 +32,10 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 @Service
@@ -40,6 +45,7 @@ public class WaitingService {
 
     private final WaitingRepository waitingRepository;
     private final WaitingReceiptRepository receipts;
+    private final WaitingBatchRepository batches;
     private final WaitingEventRecorder eventRecorder;
     private final WaitingEndHistoryRepository historyRepository;
     private final StoreRepository storeRepository;
@@ -68,6 +74,22 @@ public class WaitingService {
     // The receipt FK already guarantees this member exists, including after the store closes.
     Long registerAcceptedNumber(long memberId, Store store, LocalDate day, int party, int next) {
         return registerNumber(memberRepository.getReferenceById(memberId), store, day, party, next).getId();
+    }
+
+    // Same rows, history events and owner refresh as registerAcceptedNumber, written with one INSERT and one event batch.
+    // Numbers follow the given order starting at firstNumber. Returns member id -> waiting id.
+    Map<Long, Long> registerAcceptedNumbers(Store store, LocalDate day, List<Long> members, List<Integer> parties, int firstNumber) {
+        var ids = batches.insertWaitings(store.getId(), day, members, parties, firstNumber);
+        var saved = waitingRepository.findAllById(ids).stream().sorted(Comparator.comparingInt(Waiting::getWaitNumber)).toList();
+        if (saved.size() != members.size()) throw new IllegalStateException("Bulk waiting insert lost rows");
+        var events = eventRecorder.registered(saved, OffsetDateTime.now(clock));
+        var result = new HashMap<Long, Long>();
+        saved.forEach(w -> result.put(w.getMember().getId(), w.getId()));
+        // WAITING_CHANGED only coalesces one REFRESH job per store, so one event per batch has the same effect as one per row.
+        eventPublisher.publishEvent(new CustomerNotificationEvent(
+                store.getOwner().getId(), NotificationType.WAITING_CHANGED, store.getId(),
+                "대기 목록이 변경되었습니다.").withWaitingEvent(events.getLast()));
+        return result;
     }
 
     private Waiting registerNumber(Member member, Store store, LocalDate today, int partyCount, int nextNumber) {
