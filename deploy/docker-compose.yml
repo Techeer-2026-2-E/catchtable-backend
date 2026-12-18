@@ -70,6 +70,8 @@ services:
       # 번호 발급 묶음 크기와 묶음 INSERT. 기본은 기존 동작(16건, 건별 저장). 측정 때 .env로 바꾼다.
       WAITING_DISPATCH_QUANTUM: ${WAITING_DISPATCH_QUANTUM:-16}
       WAITING_DISPATCH_BULK_ENABLED: ${WAITING_DISPATCH_BULK_ENABLED:-false}
+      # 대기표(202)를 받은 고객에게 번호 발급 고객 알림 WAITING_REGISTERED(SSE·알림함·웹 푸시). 기본 끔.
+      WAITING_DISPATCH_NOTIFY_ENABLED: ${WAITING_DISPATCH_NOTIFY_ENABLED:-false}
       # 알림 앱 간 전달. 앱을 여러 대 띄울 때 켠다. 켜면 앱마다 LISTEN 전용 DB 연결 1개가 Hikari 풀 밖에 더 생긴다
       # (work-log/2026-12-18-notification-cluster.md). 끄면 앱 메모리 연결만 쓴다.
       NOTIFICATION_CLUSTER_ENABLED: ${NOTIFICATION_CLUSTER_ENABLED:-false}

@@ -31,7 +31,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "waiting.dispatch.immediate=false",
         "waiting.dispatch.uri=redis://127.0.0.1:1/14",
         "waiting.dispatch.bulk.enabled=true",
-        "waiting.dispatch.quantum=64"})
+        "waiting.dispatch.quantum=64",
+        "waiting.dispatch.notify.enabled=true"})
 @AutoConfigureMockMvc
 @DirtiesContext
 @Import(DispatchFixture.TimeConfig.class)
@@ -60,6 +61,12 @@ class BulkDispatchTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM waiting WHERE store_id=?", Integer.class, fixture.store)).isEqualTo(70);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM waiting_event e JOIN waiting w ON w.id=e.waiting_id "
                 + "WHERE w.store_id=? AND e.event_type='REGISTERED'", Integer.class, fixture.store)).isEqualTo(70);
+        // W1: 202를 받은 70명 각자에게 번호 발급 알림 정확히 1건(알림함, NOTIFY 작업)
+        String perMember = "SELECT count(DISTINCT member_id) FILTER (WHERE n=1) FROM (SELECT member_id,count(*) n FROM %s "
+                + "WHERE member_id = ANY(?) AND %s='WAITING_REGISTERED' GROUP BY member_id) c";
+        var ids = new org.springframework.jdbc.support.SqlArrayValue("bigint", fixture.members.toArray());
+        assertThat(jdbc.queryForObject(perMember.formatted("notification", "type"), Integer.class, ids)).isEqualTo(70);
+        assertThat(jdbc.queryForObject(perMember.formatted("notification_job", "event_type"), Integer.class, ids)).isEqualTo(70);
         verify(batches, atLeastOnce()).insertWaitings(anyLong(), any(), anyList(), anyList(), anyInt());
     }
 }

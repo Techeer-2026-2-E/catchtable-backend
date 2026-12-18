@@ -1,11 +1,13 @@
 package com.catchtable.notification.job;
 
 import com.catchtable.notification.config.WebPushProperties;
+import com.catchtable.notification.dto.CustomerNotificationBatch;
 import com.catchtable.notification.dto.CustomerNotificationEvent;
 import com.catchtable.notification.dto.NotificationMessage;
 import com.catchtable.notification.dto.NotificationType;
 import com.catchtable.notification.entity.Notification;
 import com.catchtable.notification.entity.NotificationJobKind;
+import com.catchtable.notification.repository.NotificationBatchRepository;
 import com.catchtable.notification.repository.NotificationJobRepository;
 import com.catchtable.waiting.dto.WaitingQueueChangedEvent;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -21,6 +23,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 
 // 알림 전송 작업 저장 (아웃박스). 업무 TX 안에서 같이 저장하고, 커밋되면 전송 스레드를 깨운다.
 @Component
@@ -28,6 +31,7 @@ import java.time.OffsetDateTime;
 public class NotificationJobRecorder {
 
     private final NotificationJobRepository jobRepository;
+    private final NotificationBatchRepository batchRepository;
     private final NotificationJobWorker worker;
     private final ObjectMapper objectMapper;
     private final WebPushProperties webPushProperties;
@@ -64,6 +68,45 @@ public class NotificationJobRecorder {
         // WAITING_POSITION_CHANGED는 업무 코드가 직접 발행하지 않음 (QUEUE 작업이 보낼 때 만듦)
     }
 
+    // 고객 알림 여러 건 → 알림함·NOTIFY·PUSH를 각각 한 문장으로. 건별 record와 같은 키·본문·설정 규칙.
+    // 알림함 저장을 먼저 하고 그 id를 받아 두므로, 알림함 id를 eventId로 쓰게 되면 payloadOf에 넘기면 된다(N2).
+    @EventListener
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void record(CustomerNotificationBatch batch) {
+        requireWritableTransaction();
+        if (batch.events().isEmpty()) {
+            return;
+        }
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        var inbox = batch.events().stream().map(e -> new NotificationBatchRepository.Inbox(
+                e.memberId(), e.targetId(), e.type().name(), e.message(), inboxKeyOf(e))).toList();
+        var inboxIds = batchRepository.insertInbox(inbox, now);
+        var notify = new ArrayList<NotificationBatchRepository.Job>();
+        var push = new ArrayList<NotificationBatchRepository.Job>();
+        for (var event : batch.events()) {
+            // N2 연결 지점: inboxIds.get(inboxKeyOf(event))가 이 알림의 알림함 id
+            var job = new NotificationBatchRepository.Job(jobKeyOf(event), event.memberId(), event.type().name(),
+                    event.targetId(), callCountOf(event), payloadOf(event));
+            notify.add(job);
+            if (isPushTarget(event) && webPushProperties.isEnabled()) {
+                push.add(new NotificationBatchRepository.Job(job.jobKey() + ":PUSH", job.memberId(), job.eventType(),
+                        job.targetId(), job.callCount(), job.payload()));
+            }
+        }
+        wakeAfterCommit(batchRepository.insertJobs("NOTIFY", notify, now), NotificationJobKind.NOTIFY);
+        if (!push.isEmpty()) {
+            wakeAfterCommit(batchRepository.insertJobs("PUSH", push, now), NotificationJobKind.PUSH);
+        }
+    }
+
+    // NotificationInboxRecorder.eventKeyOf와 같은 규칙
+    private static String inboxKeyOf(CustomerNotificationEvent event) {
+        String base = (event.waitingEvent() != null)
+                ? event.waitingEvent().eventKey()
+                : event.deliveryKey();
+        return base + ":" + event.type();
+    }
+
     // 대기열 변경 → QUEUE
     @EventListener
     @Transactional(propagation = Propagation.MANDATORY)
@@ -77,7 +120,7 @@ public class NotificationJobRecorder {
     // 점주·시스템이 바꾼 알림만 푸시. 예약 취소는 점주 취소 또는 늦게 확정된 취소만
     private static boolean isPushTarget(CustomerNotificationEvent event) {
         return switch (event.type()) {
-            case WAITING_CALLED, WAITING_CANCELED, WAITING_EXPIRED, RESERVATION_CHANGED -> true;
+            case WAITING_CALLED, WAITING_CANCELED, WAITING_EXPIRED, WAITING_REGISTERED, RESERVATION_CHANGED -> true;
             case RESERVATION_CANCELED -> event.pushCancel();
             default -> false;
         };
