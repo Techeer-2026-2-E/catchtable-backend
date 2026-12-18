@@ -75,7 +75,7 @@ class BulkReceiptRegistrationTest {
     }
 
     ReceiptRegistration registration(boolean bulk, boolean notify) {
-        return new ReceiptRegistration(work, stores, waitingRows, waitings, clock, 5000, 1800, bulk, notify, events);
+        return new ReceiptRegistration(work, stores, waitingRows, waitings, clock, 5000, 1800, bulk, notify, events, 1000, new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
     }
 
     // 회원별 번호 발급 알림(알림함, NOTIFY 작업) 건수
