@@ -35,8 +35,10 @@ class NotificationBatchPushTest {
     final com.catchtable.notification.repository.NotificationRepository inbox =
             mock(com.catchtable.notification.repository.NotificationRepository.class);
     final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    final NotificationStages stages = mock(NotificationStages.class);
     final NotificationJobRecorder recorder = new NotificationJobRecorder(mock(NotificationJobRepository.class), batches,
-            mock(NotificationJobWorker.class), mapper, push, mock(NotificationCluster.class), Clock.systemUTC(), inbox);
+            mock(NotificationJobWorker.class), mapper, push, mock(NotificationCluster.class), Clock.systemUTC(), inbox,
+            stages);
 
     @BeforeEach void sync() { TransactionSynchronizationManager.initSynchronization(); }
     @AfterEach void clear() { TransactionSynchronizationManager.clearSynchronization(); }
@@ -59,6 +61,18 @@ class NotificationBatchPushTest {
         assertThat(pushed.getValue()).hasSize(2);
         assertThat(pushed.getValue().getFirst().jobKey()).isEqualTo(notify.getValue().getFirst().jobKey() + ":PUSH");
         assertThat(pushed.getValue().getFirst().payload()).isEqualTo(notify.getValue().getFirst().payload());
+    }
+
+    // N3: 단계적 전달을 켜면 묶음 PUSH도 보류(앞 단계 SSE 결과가 기록될 때 실행 시각이 정해짐)로 저장한다
+    @Test
+    void withStagedDeliveryBatchPushesAreHeld() {
+        when(stages.enabled()).thenReturn(true);
+        when(push.isEnabled()).thenReturn(true);
+        when(batches.insertInbox(anyList(), any())).thenReturn(Map.of());
+        recorder.record(new CustomerNotificationBatch(List.of(
+                WaitingRegisteredPayload.event(5, UUID.randomUUID(), 10, 1, 1, "매장", LocalDate.of(2031, 2, 1)))));
+        verify(batches).insertJobs(eq("PUSH"), anyList(), any(), eq(NotificationStages.HELD));
+        verify(batches, org.mockito.Mockito.never()).insertJobs(eq("PUSH"), anyList(), any());
     }
 
     @Test
