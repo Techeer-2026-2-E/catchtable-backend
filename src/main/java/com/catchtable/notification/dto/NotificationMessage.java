@@ -11,6 +11,10 @@ public record NotificationMessage(
         NotificationPayload payload,
         LocalDateTime occurredAt
 ) {
+    public NotificationMessage withEventId(String id) {
+        return new NotificationMessage(id, type, targetId, message, payload, occurredAt);
+    }
+
     public static NotificationMessage from(CustomerNotificationEvent event, LocalDateTime now) {
 
         return new NotificationMessage(

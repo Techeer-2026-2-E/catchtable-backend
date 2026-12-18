@@ -11,6 +11,9 @@ import com.catchtable.waiting.dto.WaitingQueueChangedEvent;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import com.catchtable.notification.repository.NotificationRepository;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -23,6 +26,7 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 
 // 알림 전송 작업 저장 (아웃박스). 업무 TX 안에서 같이 저장하고, 커밋되면 전송 스레드를 깨운다.
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class NotificationJobRecorder {
@@ -33,6 +37,11 @@ public class NotificationJobRecorder {
     private final WebPushProperties webPushProperties;
     private final NotificationCluster cluster;
     private final Clock clock;
+    private final NotificationRepository inbox;
+
+    // N2: 고객 알림의 eventId를 알림함 행 id로 (재연결 때 Last-Event-ID 뒤의 알림을 알림함에서 다시 보낸다)
+    @Value("${notification.replay.enabled:false}")
+    private boolean replayEnabled;
 
     // 고객 알림 6종 → NOTIFY (푸시 대상이면 PUSH도), 점주 목록 갱신 → REFRESH
     @EventListener
@@ -84,11 +93,16 @@ public class NotificationJobRecorder {
     }
 
     // 업무 이벤트 키(없으면 발행 키) + 알림 종류 + 수신자. 알림함 event_key에 수신자를 붙인 것
-    private String jobKeyOf(CustomerNotificationEvent event) {
+    public static String jobKeyOf(CustomerNotificationEvent event) {
+        return inboxKeyOf(event) + ":" + event.memberId();
+    }
+
+    // NotificationInboxRecorder의 event_key와 같은 규칙
+    public static String inboxKeyOf(CustomerNotificationEvent event) {
         String base = (event.waitingEvent() != null)
                 ? event.waitingEvent().eventKey()
                 : event.deliveryKey();
-        return base + ":" + event.type() + ":" + event.memberId();
+        return base + ":" + event.type();
     }
 
     // 호출 알림만 몇 번째 호출인지 남김 (보낼 때 지난 호출 거르기)
@@ -101,7 +115,24 @@ public class NotificationJobRecorder {
 
     // SSE 본문을 지금 만들어 둠. eventId도 여기서 한 번 정해져서 다시 보내도 같음
     private String payloadOf(CustomerNotificationEvent event) {
+        Long inboxId = null;
+        if (replayEnabled) {
+            // 알림함 저장(NotificationInboxRecorder, 먼저 실행)과 같은 TX라 행이 보인다
+            inboxId = inbox.findIdByMemberIdAndEventKey(event.memberId(), inboxKeyOf(event)).orElse(null);
+            if (inboxId == null) {
+                log.warn("알림함 행이 없어 UUID eventId 사용 memberId={}, type={}", event.memberId(), event.type());
+            }
+        }
+        return payloadOf(event, inboxId);
+    }
+
+    // 고객 알림 작업(NOTIFY·PUSH) 본문 JSON. N2를 켜고 알림함 id를 주면 eventId = 알림함 id(10진수 문자열),
+    // 아니면 UUID. 알림함을 묶음으로 저장하는 경로도 저장한 id를 넘겨 같은 본문을 만든다
+    public String payloadOf(CustomerNotificationEvent event, Long inboxId) {
         NotificationMessage message = NotificationMessage.from(event, LocalDateTime.now(clock));
+        if (replayEnabled && inboxId != null) {
+            message = message.withEventId(String.valueOf(inboxId));
+        }
         try {
             return objectMapper.writeValueAsString(message);
         } catch (JsonProcessingException e) {
