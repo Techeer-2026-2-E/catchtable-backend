@@ -157,12 +157,12 @@ class NotificationClusterTest {
         assertThat(appA.forward(root, List.of(member, owner))).isEqualTo(1);
         assertThat(appA.forward(root, List.of(member))).isEqualTo(1); // 대기 중인 B 몫은 하나로 합쳐짐
         Long child = jdbc.queryForObject("""
-                SELECT id FROM notification_job WHERE kind = 'QUEUE' AND store_id = ? AND instance_id = ?""",
+                SELECT id FROM notification_job WHERE kind = 'QUEUE_APP' AND store_id = ? AND instance_id = ?""",
                 Long.class, store, appB.instanceId());
         assertThat(jobs.findById(child).orElseThrow().getCreatedAt()).isEqualTo(created);
 
-        assertThat(claimIds(processor(appA), Set.of(NotificationJobKind.QUEUE))).doesNotContain(child);
-        assertThat(claimIds(processor(appB), Set.of(NotificationJobKind.QUEUE))).contains(child);
+        assertThat(claimIds(processor(appA), Set.of(NotificationJobKind.QUEUE, NotificationJobKind.QUEUE_APP))).doesNotContain(child);
+        assertThat(claimIds(processor(appB), Set.of(NotificationJobKind.QUEUE, NotificationJobKind.QUEUE_APP))).contains(child);
         // 앱별 작업은 다시 나누지 않는다
         assertThat(appB.forward(jobs.findById(child).orElseThrow(), List.of(member))).isZero();
     }

@@ -53,7 +53,8 @@ public class NotificationJobWorker {
         this.clock = clock;
         this.safetyNetEnabled = safetyNetEnabled;
         this.notifyLane = new Lane("notification-notify", Set.of(NotificationJobKind.NOTIFY));
-        this.fanoutLane = new Lane("notification-fanout", Set.of(NotificationJobKind.REFRESH, NotificationJobKind.QUEUE));
+        this.fanoutLane = new Lane("notification-fanout", Set.of(NotificationJobKind.REFRESH, NotificationJobKind.QUEUE,
+                NotificationJobKind.REFRESH_APP, NotificationJobKind.QUEUE_APP));
         // 같은 회원 PUSH끼리 순서를 맞추지 않는다 (가져오기 쿼리의 순서 조건이 PUSH에 걸리지 않음)
         this.pushLane = new Lane("notification-push", Set.of(NotificationJobKind.PUSH));
     }
@@ -62,7 +63,7 @@ public class NotificationJobWorker {
     public void wake(NotificationJobKind kind) {
         switch (kind) {
             case NOTIFY -> notifyLane.wake();
-            case REFRESH, QUEUE -> fanoutLane.wake();
+            case REFRESH, QUEUE, REFRESH_APP, QUEUE_APP -> fanoutLane.wake();
             case PUSH -> pushLane.wake();
         }
     }
@@ -101,11 +102,11 @@ public class NotificationJobWorker {
             Runnable checkClaim = new ClaimProgress(job);
             switch (job.getKind()) {
                 case NOTIFY -> processor.complete(job.getId(), job.getAttemptCount(), sender.sendNotify(job, checkClaim));
-                case REFRESH -> {
+                case REFRESH, REFRESH_APP -> {
                     var result = sender.sendRefresh(job, checkClaim);
                     processor.completeFanout(job.getId(), job.getAttemptCount(), result.recipients(), result.sentCount());
                 }
-                case QUEUE -> {
+                case QUEUE, QUEUE_APP -> {
                     var result = sender.sendQueue(job, checkClaim);
                     processor.completeFanout(job.getId(), job.getAttemptCount(), result.recipients(), result.sentCount());
                 }

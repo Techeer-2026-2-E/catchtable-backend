@@ -82,7 +82,7 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
     @Query(value = """
             insert into notification_job (kind, store_id, status, created_at)
             values ('REFRESH', :storeId, 'PENDING', :now)
-            on conflict (store_id) where kind = 'REFRESH' and status = 'PENDING' and instance_id is null
+            on conflict (store_id) where kind = 'REFRESH' and status = 'PENDING'
             do update set created_at = notification_job.created_at
             """, nativeQuery = true)
     int coalesceRefresh(@Param("storeId") Long storeId,
@@ -94,7 +94,7 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
     @Query(value = """
             insert into notification_job (kind, store_id, waiting_date, status, created_at)
             values ('QUEUE', :storeId, :waitingDate, 'PENDING', :now)
-            on conflict (store_id, waiting_date) where kind = 'QUEUE' and status = 'PENDING' and instance_id is null
+            on conflict (store_id, waiting_date) where kind = 'QUEUE' and status = 'PENDING'
             do update set created_at = notification_job.created_at
             """, nativeQuery = true)
     int coalesceQueue(@Param("storeId") Long storeId,
@@ -106,9 +106,8 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
     @Modifying
     @Query(value = """
             insert into notification_job (kind, store_id, instance_id, status, created_at)
-            values ('REFRESH', :storeId, :instanceId, 'PENDING', :createdAt)
-            on conflict (store_id, instance_id)
-                where kind = 'REFRESH' and status = 'PENDING' and instance_id is not null
+            values ('REFRESH_APP', :storeId, :instanceId, 'PENDING', :createdAt)
+            on conflict (store_id, instance_id) where kind = 'REFRESH_APP' and status = 'PENDING'
             do nothing
             """, nativeQuery = true)
     int insertRefreshForInstance(@Param("storeId") Long storeId,
@@ -120,9 +119,8 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
     @Modifying
     @Query(value = """
             insert into notification_job (kind, store_id, waiting_date, instance_id, status, created_at)
-            values ('QUEUE', :storeId, :waitingDate, :instanceId, 'PENDING', :createdAt)
-            on conflict (store_id, waiting_date, instance_id)
-                where kind = 'QUEUE' and status = 'PENDING' and instance_id is not null
+            values ('QUEUE_APP', :storeId, :waitingDate, :instanceId, 'PENDING', :createdAt)
+            on conflict (store_id, waiting_date, instance_id) where kind = 'QUEUE_APP' and status = 'PENDING'
             do nothing
             """, nativeQuery = true)
     int insertQueueForInstance(@Param("storeId") Long storeId,
@@ -155,7 +153,7 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
 
     // 앱 간 전달(notification.cluster.enabled): lockClaimable에 수신자 위치 조건을 더한다.
     // NOTIFY: 수신자 연결이 이 앱에 있거나 살아 있는 앱 어디에도 없을 때만. 다른 앱에만 있으면 그 앱이 가져간다.
-    // REFRESH·QUEUE: 원래 작업은 어느 앱이나, 앱별 작업은 그 앱만(그 앱이 죽었으면 아무 앱이나). PUSH는 조건 없음.
+    // REFRESH·QUEUE는 어느 앱이나, 앱 몫(REFRESH_APP·QUEUE_APP)은 그 앱만(그 앱이 죽었으면 아무 앱이나). PUSH는 조건 없음.
     // 생존 판단은 DB 시각 기준 (앱마다 시계가 달라도 같은 판단)
     @Query(value = """
             select j.* from notification_job j
@@ -166,7 +164,7 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
                   select 1 from notification_job p where p.kind = 'NOTIFY' and p.member_id = j.member_id
                     and p.status in ('PENDING', 'PROCESSING') and p.id < j.id))
               and (j.kind = 'NOTIFY' or not exists (
-                  select 1 from notification_job p where p.kind in ('QUEUE', 'REFRESH') and p.kind = j.kind
+                  select 1 from notification_job p where p.kind in ('QUEUE', 'REFRESH', 'QUEUE_APP', 'REFRESH_APP') and p.kind = j.kind
                     and p.store_id = j.store_id and p.waiting_date is not distinct from j.waiting_date
                     and p.instance_id is not distinct from j.instance_id
                     and p.status in ('PENDING', 'PROCESSING') and p.id < j.id))
@@ -176,8 +174,9 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
                               and c.instance_id = :instanceId and c.seen_at > now() - interval '15 seconds')
                     or not exists (select 1 from notification_connection c where c.member_id = j.member_id
                               and c.seen_at > now() - interval '15 seconds')))
-                or (j.kind in ('REFRESH', 'QUEUE') and (
-                    j.instance_id is null or j.instance_id = :instanceId
+                or j.kind in ('REFRESH', 'QUEUE')
+                or (j.kind in ('REFRESH_APP', 'QUEUE_APP') and (
+                    j.instance_id = :instanceId
                     or not exists (select 1 from notification_connection c where c.instance_id = j.instance_id
                               and c.seen_at > now() - interval '15 seconds'))))
             order by j.id
