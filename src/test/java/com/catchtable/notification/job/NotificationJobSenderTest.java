@@ -130,7 +130,7 @@ class NotificationJobSenderTest {
     }
 
     private NotificationJobSender senderWith(NotificationSettingService settings) {
-        return new NotificationJobSender(repository, settings, mock(NotificationJobTargetQuery.class), mapper, CLOCK, writer);
+        return new NotificationJobSender(repository, settings, mock(NotificationJobTargetQuery.class), mapper, CLOCK, writer, mock(NotificationCluster.class));
     }
 
     // recorder가 저장하는 것과 같은 방식으로 job을 만든다
