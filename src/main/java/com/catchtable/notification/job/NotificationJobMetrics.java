@@ -29,8 +29,10 @@ public class NotificationJobMetrics {
     static final List<String> OPEN_STATUSES = List.of("PENDING", "PROCESSING");
 
     // 미완료 행만 센다. 두 상태 모두 부분 인덱스가 있어 끝난 작업(최대 7일 보관)은 읽지 않는다
+    // 나이는 실행할 수 있게 된 시각부터 잰다(N3 단계 대기 중인 푸시는 대기가 끝난 뒤부터). 건수에는 대기 중인 푸시도 들어간다
     private static final String OPEN_JOBS = """
-            select kind, status, count(*) as jobs, min(created_at) as oldest
+            select kind, status, count(*) as jobs,
+                   min(greatest(created_at, not_before)) filter (where not_before is null or not_before <= now()) as oldest
             from notification_job
             where status in ('PENDING', 'PROCESSING')
             group by kind, status
@@ -76,7 +78,7 @@ public class NotificationJobMetrics {
                 String lane = lane(NotificationJobKind.valueOf(rs.getString("kind")));
                 counts.merge(lane + ":" + rs.getString("status"), rs.getLong("jobs"), Long::sum);
                 OffsetDateTime first = rs.getObject("oldest", OffsetDateTime.class);
-                oldest.merge(lane, first, (a, b) -> a.isBefore(b) ? a : b);
+                if (first != null) oldest.merge(lane, first, (a, b) -> a.isBefore(b) ? a : b);
             });
             snapshot = new Snapshot(counts, oldest);
         } catch (DataAccessException e) {

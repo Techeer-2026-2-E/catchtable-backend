@@ -50,7 +50,7 @@ class PushJobSenderTest {
     private final NotificationJobSender checks = mock(NotificationJobSender.class);
     private final PushSubscriptionRepository subscriptions = mock(PushSubscriptionRepository.class);
     private final WebPushGateway gateway = mock(WebPushGateway.class);
-    private final PushJobSender sender = new PushJobSender(checks, subscriptions, gateway, mapper, CLOCK);
+    private final PushJobSender sender = new PushJobSender(checks, subscriptions, gateway, mapper, CLOCK, mock(NotificationStages.class));
     private final AtomicInteger claimChecks = new AtomicInteger();
     private final Runnable checkClaim = claimChecks::incrementAndGet;
 

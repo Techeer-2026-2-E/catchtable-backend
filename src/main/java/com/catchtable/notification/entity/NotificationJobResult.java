@@ -8,5 +8,6 @@ public enum NotificationJobResult {
     MERGED,            // 되돌리려 할 때 같은 매장 PENDING이 이미 있어 합쳐짐
     ATTEMPTS_EXCEEDED, // 가져간 횟수 상한 초과
     NO_SUBSCRIPTION,   // PUSH: 보낼 구독 없음 (없거나 모두 404·410으로 삭제됨)
-    PUSH_REJECTED      // PUSH: 성공 0, 모든 구독이 400·403·413 등으로 거절됨
+    PUSH_REJECTED,     // PUSH: 성공 0, 모든 구독이 400·403·413 등으로 거절됨
+    ACKED              // 단계적 전달(N3): 고객이 앞 단계에서 이미 확인해 보내지 않음
 }

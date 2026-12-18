@@ -8,6 +8,7 @@ import com.catchtable.notification.dto.NotificationType;
 import com.catchtable.waiting.entity.Waiting;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
@@ -24,6 +25,7 @@ import java.util.UUID;
 public class AlimtalkOutboxRepository {
     private final JdbcTemplate jdbc;
     private final ApplicationEventPublisher events;
+    private final MeterRegistry meters;
     private static final RowMapper<AlimtalkDelivery> ROW = (r, n) -> new AlimtalkDelivery(
             r.getObject("id", UUID.class), r.getLong("waiting_id"), r.getLong("member_id"),
             r.getInt("call_count"), r.getInt("recall_count"), r.getString("transport_mode"), r.getString("recipient"),
@@ -33,14 +35,20 @@ public class AlimtalkOutboxRepository {
 
     // 호출 시점의 수신자·내용·호출 차수를 같은 업무 트랜잭션에 보관한다.
     public void enqueue(Waiting waiting, OffsetDateTime now, String mode) {
+        enqueue(waiting, now, mode, null, now);
+    }
+
+    // 단계적 전달(N3): 알림함 id와 함께 보류(nextAttemptAt = NotificationStages.HELD)로 저장한다
+    public void enqueue(Waiting waiting, OffsetDateTime now, String mode, Long notificationId, OffsetDateTime nextAttemptAt) {
         jdbc.update("""
                 INSERT INTO alimtalk_outbox(id, waiting_id, member_id, call_count, recall_count,
-                    transport_mode, recipient, store_name, wait_number, expires_at, next_attempt_at, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    transport_mode, recipient, store_name, wait_number, expires_at, next_attempt_at, created_at, updated_at,
+                    notification_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (waiting_id, call_count, recall_count) DO NOTHING
                 """, UUID.randomUUID(), waiting.getId(), waiting.getMember().getId(), waiting.getCallCount(),
                 waiting.getRecallCount(), mode, waiting.getMember().getPhone(), waiting.getStore().getName(),
-                waiting.getWaitNumber(), waiting.getCallExpiresAt(), now, now, now);
+                waiting.getWaitNumber(), waiting.getCallExpiresAt(), nextAttemptAt, now, now, notificationId);
     }
 
     public List<UUID> dueSends(OffsetDateTime now, String mode) {
@@ -76,6 +84,12 @@ public class AlimtalkOutboxRepository {
                     SELECT 1 FROM waiting w WHERE w.id = o.waiting_id AND w.status = 'CALLED'
                         AND w.call_count = o.call_count AND w.call_expires_at > ? AND o.expires_at > ?)
                 """, now, now, now);
+        // 단계적 전달(N3): 고객이 이미 확인한 알림의 알림톡
+        jdbc.update("""
+                UPDATE alimtalk_outbox o SET status = 'SKIPPED', last_error_code = 'ACKED', updated_at = ?
+                WHERE o.status = 'PENDING' AND o.notification_id IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM notification n WHERE n.id = o.notification_id AND n.acked_at IS NOT NULL)
+                """, now);
     }
 
     // 조건부 UPDATE에 성공한 한 작업자만 발송 권한을 얻는다.
@@ -87,8 +101,15 @@ public class AlimtalkOutboxRepository {
                 WHERE o.id = ? AND o.status = 'PENDING' AND o.next_attempt_at <= ? AND o.attempt_count < 3
                     AND EXISTS (SELECT 1 FROM waiting w WHERE w.id = o.waiting_id AND w.status = 'CALLED'
                         AND w.call_count = o.call_count AND w.call_expires_at > ? AND o.expires_at > ?)
+                    AND NOT EXISTS (SELECT 1 FROM notification n WHERE n.id = o.notification_id AND n.acked_at IS NOT NULL)
                 RETURNING o.*
-                """, ROW, now, id, now, now, now).stream().findFirst();
+                """, (r, n) -> {
+                    // 단계적 전달에서 웹 푸시까지 확인되지 않아 알림톡으로 넘어간 건 (첫 시도만)
+                    if (r.getObject("notification_id") != null && r.getInt("attempt_count") == 1) {
+                        meters.counter("notification.staged.escalations", "to", "alimtalk").increment();
+                    }
+                    return ROW.mapRow(r, n);
+                }, now, id, now, now, now).stream().findFirst();
     }
 
     @Transactional

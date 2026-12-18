@@ -36,6 +36,7 @@ class NotificationJobPushRecordTest {
     @Autowired ApplicationEventPublisher publisher;
     @Autowired TransactionTemplate transactionTemplate;
     @Autowired JdbcTemplate jdbc;
+    @Autowired com.catchtable.notification.service.NotificationInboxService inbox;
 
     private Long memberId;
 
@@ -65,6 +66,26 @@ class NotificationJobPushRecordTest {
         assertThat(push.get("event_type")).isEqualTo(type.name());
         assertThat(push.get("target_id")).isEqualTo(notify.get("target_id"));
         assertThat(push.get("payload")).isEqualTo(notify.get("payload"));  // 같은 eventId
+    }
+
+    @Test
+    @DisplayName("단계적 전달(N3)을 끄면 PUSH는 바로 실행 대상이고, 수신 확인은 기록만 하고 푸시를 취소하지 않는다")
+    void stagedOffKeepsConcurrentPush() {
+        publish(new CustomerNotificationEvent(memberId, NotificationType.WAITING_EXPIRED, 10L, "만료"));
+        assertThat(jdbc.queryForObject("SELECT not_before FROM notification_job WHERE kind = 'PUSH' AND member_id = ?",
+                java.time.OffsetDateTime.class, memberId)).isNull();
+        Long notificationId = jdbc.queryForObject("SELECT id FROM notification WHERE member_id = ?", Long.class, memberId);
+        // 전송 스레드가 끝낸 뒤 보내기 전 상태로 되돌려, 확인이 대기 중인 푸시를 취소하지 않는지 본다
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> "DONE".equals(pushStatus()));
+        jdbc.update("""
+                UPDATE notification_job SET status = 'PENDING', result = NULL, finished_at = NULL
+                WHERE kind = 'PUSH' AND member_id = ?""", memberId);
+
+        inbox.ack(memberId, notificationId, com.catchtable.notification.job.NotificationStages.Channel.SSE);
+
+        assertThat(pushStatus()).isEqualTo("PENDING");
+        assertThat(jdbc.queryForObject("SELECT acked_at IS NOT NULL FROM notification WHERE id = ?", Boolean.class,
+                notificationId)).isTrue();
     }
 
     @Test
@@ -117,6 +138,11 @@ class NotificationJobPushRecordTest {
 
     private void publish(CustomerNotificationEvent event) {
         transactionTemplate.executeWithoutResult(status -> publisher.publishEvent(event));
+    }
+
+    private String pushStatus() {
+        return jdbc.queryForObject("SELECT status FROM notification_job WHERE kind = 'PUSH' AND member_id = ?",
+                String.class, memberId);
     }
 
     private Map<String, Object> job(String kind) {

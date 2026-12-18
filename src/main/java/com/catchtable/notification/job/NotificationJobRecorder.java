@@ -38,6 +38,7 @@ public class NotificationJobRecorder {
     private final NotificationCluster cluster;
     private final Clock clock;
     private final NotificationRepository inbox;
+    private final NotificationStages stages;
 
     // N2: 고객 알림의 eventId를 알림함 행 id로 (재연결 때 Last-Event-ID 뒤의 알림을 알림함에서 다시 보낸다)
     @Value("${notification.replay.enabled:false}")
@@ -59,9 +60,15 @@ public class NotificationJobRecorder {
             wakeAfterCommit(saved, NotificationJobKind.NOTIFY);
             // 탭을 닫아도 알아야 할 알림은 웹 푸시도 보낸다 (SSE는 그대로)
             if (isPushTarget(event) && webPushProperties.isEnabled()) {
-                int pushSaved = jobRepository.insertPushIfAbsent(
-                        jobKey + ":PUSH", event.memberId(), event.type().name(), event.targetId(), callCount, payload, now);
-                wakeAfterCommit(pushSaved, NotificationJobKind.PUSH);
+                if (stages.enabled()) {
+                    // N3: SSE 결과가 기록될 때까지 보류. 그때 바로(연결 없음) 또는 3초 뒤(확인 대기)로 정해진다
+                    jobRepository.insertHeldPushIfAbsent(jobKey + ":PUSH", event.memberId(), event.type().name(),
+                            event.targetId(), callCount, payload, now, NotificationStages.HELD);
+                } else {
+                    int pushSaved = jobRepository.insertPushIfAbsent(
+                            jobKey + ":PUSH", event.memberId(), event.type().name(), event.targetId(), callCount, payload, now);
+                    wakeAfterCommit(pushSaved, NotificationJobKind.PUSH);
+                }
             }
             return;
         }
