@@ -11,6 +11,8 @@ import com.catchtable.waiting.repository.WaitingRepository;
 import com.catchtable.notification.dto.CustomerNotificationBatch;
 import com.catchtable.notification.dto.CustomerNotificationEvent;
 import com.catchtable.waiting.dto.WaitingRegisteredPayload;
+import io.micrometer.core.instrument.MeterRegistry;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
@@ -25,6 +27,7 @@ import java.util.Optional;
 import com.catchtable.waiting.entity.Waiting;
 import java.util.UUID;
 
+@Slf4j
 @Service
 public class ReceiptRegistration {
     /** queued: the customer holds a 202 ticket (worker path). The immediate single claim answers 201 itself. */
@@ -37,6 +40,8 @@ public class ReceiptRegistration {
     private final WaitingService waitings;
     private final Clock clock;
     private final long leaseMs;
+    private final long laneWaitMs;
+    private final MeterRegistry meters;
     private final long admissionPriorityMs;
     private final boolean bulk;
     private final boolean notifyIssued;
@@ -46,9 +51,13 @@ public class ReceiptRegistration {
                                WaitingService waitings,Clock clock,@Value("${waiting.dispatch.lease-ms:5000}") long leaseMs,
             @Value("${waiting.dispatch.admission-priority-ms:1800}") long admissionPriorityMs,
             @Value("${waiting.dispatch.bulk.enabled:false}") boolean bulk,
-            @Value("${waiting.dispatch.notify.enabled:false}") boolean notifyIssued, ApplicationEventPublisher events) {
+            @Value("${waiting.dispatch.notify.enabled:false}") boolean notifyIssued, ApplicationEventPublisher events,
+            @Value("${waiting.dispatch.lane-wait-ms:1000}") long laneWaitMs, MeterRegistry meters) {
         this.admissionPriorityMs=admissionPriorityMs;this.bulk=bulk;this.notifyIssued=notifyIssued;this.events=events;
-        if(leaseMs<1 || admissionPriorityMs<0 || admissionPriorityMs>3000) throw new IllegalArgumentException("Invalid registration lease");
+        this.laneWaitMs=laneWaitMs;this.meters=meters;
+        // lock_timeout 0 means no limit, which would let a completion hold its connection indefinitely.
+        if(leaseMs<1 || laneWaitMs<1 || laneWaitMs>=leaseMs || admissionPriorityMs<0 || admissionPriorityMs>3000)
+            throw new IllegalArgumentException("Invalid registration lease");
         this.work=work;this.stores=stores;this.waitingRows=waitingRows;this.waitings=waitings;this.clock=clock;this.leaseMs=leaseMs;
     }
 
@@ -74,7 +83,14 @@ public class ReceiptRegistration {
     @Transactional
     public boolean complete(Claim claim) {
         var lane = claim.lane();
-        if (!work.lockLane(lane)) return false;
+        // Wait, but only briefly: returning with the rows still claimed would stop the lane until the lease expires.
+        if (!work.awaitLane(lane,laneWaitMs)) {
+            work.release(claim.rows(),claim.token());
+            meters.counter("waiting.dispatch.lane.wait.timeout").increment();
+            log.warn("Waiting lane lock not acquired within {}ms; released {} claimed receipts lane={}",
+                    laneWaitMs,claim.rows().size(),lane.key());
+            return false;
+        }
         // The lane lock serializes number allocation. A shared store lock still fences cutover
         // and owner reordering, while other applications may commit durable admissions.
         var store = stores.findByIdForShare(lane.storeId()).orElseThrow();
@@ -128,9 +144,10 @@ public class ReceiptRegistration {
 
     @Transactional
     public boolean completeFirstAndReleaseRemainder(Claim claim) {
-        if (!complete(claim.firstOnly())) return false;
+        boolean done=complete(claim.firstOnly());
+        // Release the rest even when the first was not completed, so they do not wait for the lease.
         if(claim.rows().size()>1) work.release(claim.rows().subList(1,claim.rows().size()),claim.token());
-        return true;
+        return done;
     }
 
     @Transactional(readOnly=true)
