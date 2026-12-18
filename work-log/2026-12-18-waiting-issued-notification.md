@@ -61,3 +61,9 @@
 - N2(알림함 id를 eventId로)가 통합되면 묶음 경로의 `// N2 연결 지점`을 맞춰야 한다. 건별 경로와 같은 규칙을 쓰도록 A와 맞춘다.
 - 1만 건 폭주에서는 NOTIFY 작업이 1만 건 쌓인다. 전송 워커가 이를 비우는 시간은 D의 측정(N4 지표 `notification` 적체 나이)으로 본다.
 - 프런트(E) 구현 전에는 서버를 켜도 대기표 화면은 폴링으로만 넘어간다(계약 4절). 알림함에 모르는 종류가 보일 수 있으므로 프런트는 기본 표시가 필요하다.
+
+## 2026-12-18 후속: N2 재전송과 연결
+
+- `feat/hardening`(8a81e83)과 N2(`고도화-알림` 5fe005a)를 이 브랜치에 합쳤다. `NotificationJobRecorder`에 W1의 `private static inboxKeyOf`와 N2의 `public static inboxKeyOf`가 겹쳐 컴파일이 깨졌다. 두 규칙은 같아(업무 이벤트 키, 없으면 발행 키 + ":" + 종류) N2 쪽만 남겼다. `deploy/docker-compose.yml` 충돌은 W3 시간 한도 줄과 N2 `NOTIFICATION_REPLAY_ENABLED` 줄을 모두 남겼다.
+- 묶음 경로의 "N2 연결 지점"을 채웠다. 알림함 묶음 INSERT의 `RETURNING event_key, id`로 받은 id가 있으면 `payloadOf(event, inboxId)`, 없으면(이미 있던 행이라 돌려받지 못함) 건별 경로와 같은 `payloadOf(event)`(재전송을 켜면 알림함에서 id를 조회, 없으면 UUID)를 쓴다. NOTIFY와 PUSH는 같은 본문이라 SSE id·본문 eventId·푸시 tag/eventId가 모두 알림함 id다. 재전송을 끄면 UUID 그대로다.
+- 검증: `NotificationBatchPushTest`(재전송 켬: 새 행은 RETURNING id, 이미 있던 행은 조회 id가 NOTIFY·PUSH eventId / 끔: UUID), `WaitingIssuedReplayTest`(재전송 켬 + W1 켬 + 묶음 발급 실제 DB: NOTIFY eventId = 알림함 id, `Last-Event-ID` 재전송으로 `id:{알림함 id}` `event:WAITING_REGISTERED`와 대기표 id·번호가 다시 옴, 상속한 W1 테스트 7건도 재전송 켠 상태로 통과).
