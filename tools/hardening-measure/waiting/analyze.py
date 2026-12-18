@@ -55,6 +55,7 @@ issued_at = sorted(float(r['issued_epoch']) for r in db1 if r.get('issued_epoch'
 issue_complete_s = round(issued_at[-1] - min(acc_at), 2) if issued_at and acc_at else None
 
 # 초당 발급 수(DB) — 429가 나가는 동안에도 발급이 이어지는지 본다
+issue_gaps_5s = sum(1 for a, b in zip(issued_at, issued_at[1:]) if b - a >= 5)  # 발급이 5초 넘게 멈춘 횟수
 per_sec = collections.Counter(int(t - min(acc_at)) for t in issued_at) if acc_at else {}
 r429 = [r for r in burst if r['status'] == 429]
 storm_end_s = max((r['resp'] for r in r429), default=0) / 1000
@@ -92,6 +93,7 @@ def notify_info():
         info['registered_total'] = sum(int(j['n']) for j in reg)
         info['registered_by_result'] = {(j['result'] or j['status']): int(j['n']) for j in reg}
         info['open_at_end'] = sum(int(j['n']) for j in jobs if j['status'] in ('PENDING', 'PROCESSING'))
+        info['no_connection_retried'] = sum(int(j.get('retried') or 0) for j in jobs if j['result'] == 'NO_CONNECTION')
     run_id, a = meta.get('run_id'), int(meta.get('load_start', 0)) - 5
     b = int(meta.get('notify_drain_end') or meta.get('load_end') or a + 120)
     sel = f'job="catchtable-backend",run="{run_id}"'
@@ -117,6 +119,19 @@ def notify_info():
     info['event_before_poll'] = sum(1 for r in subs if r.get('eventAt'))
     info['subscribers_accepted'] = sum(1 for r in subs if r['status'] in (200, 201, 202))
     info['issue_to_event_ms'] = dist(delays)
+    acc = info['subscribers_accepted']
+    info['event_before_poll_ratio'] = round(info['event_before_poll'] / acc, 4) if acc else None
+    info['event_any_ratio'] = round(info['event_any'] / acc, 4) if acc else None
+    # 발급 시각(첫 접수 기준 5초 칸)별 구독자 수신 비율(늦게라도)
+    first = min((float(x['accepted_epoch']) for x in rows if x['store_id'] == '1' and x.get('accepted_epoch')), default=None)
+    buckets = collections.defaultdict(lambda: [0, 0])
+    for r in subs:
+        row = by_receipt.get(r.get('receipt') or '')
+        if first and row and row.get('issued_epoch'):
+            b = buckets[int((float(row['issued_epoch']) - first) // 5) * 5]; b[0] += 1; b[1] += 1 if r.get('eventAnyAt') else 0
+    info['event_any_by_issue_5s'] = {k: f'{v[1]}/{v[0]}' for k, v in sorted(buckets.items())}
+    info['notify_drain_s'] = (int(meta['notify_drain_end']) - int(meta['load_start'])) if meta.get('notify_drain_end') else None
+    info['prom_lane_wait_timeout'] = prom(f'sum(increase(waiting_dispatch_lane_wait_timeout_total{{{sel}}}[{w}]))')
     info['client'] = {'subscribers': len(subs), 'connected': sum(1 for r in subs if r.get('sseConnect')),
                       'connect_failures': sum(r.get('sseFail', 0) for r in subs), 'closed_before_number': sum(r.get('sseClosed', 0) for r in subs),
                       'with_events': sum(1 for r in subs if r.get('sseEvents')), 'got_number_event': sum(1 for r in subs if r.get('eventAt'))}
@@ -137,7 +152,7 @@ summary = {
     'db': {'store1_receipts': len(db1), 'store1_issued': len(issued), 'store1_unissued': len(unissued),
            'lost_after_2xx': len(lost), 'duplicate_wait_numbers': dup_numbers, 'duplicate_member_waitings': dup_members,
            'order_inversions': inversions, 'client_number_mismatch': client_mismatch,
-           'issue_complete_s': issue_complete_s, 'issued_per_second': dict(sorted(per_sec.items())),
+           'issue_complete_s': issue_complete_s, 'issue_gaps_5s': issue_gaps_5s, 'issued_per_second': dict(sorted(per_sec.items())),
            'issued_while_429': issued_during_storm, 'storm_end_s': round(storm_end_s, 2) if r429 else None,
            'max_heap_used_mb': (lambda b: round(b / 1048576) if b else None)(max_heap()), 'max_pending': max((int(p[1]) for p in pg), default=None), 'max_active_db_conn': max((int(p[3]) for p in pg), default=None)},
     'notify': notify_info(),
