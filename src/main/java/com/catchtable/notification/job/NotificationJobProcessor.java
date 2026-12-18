@@ -28,6 +28,7 @@ public class NotificationJobProcessor {
     private final NotificationJobRepository repository;
     private final Clock clock;
     private final NotificationJobMetrics metrics;
+    private final NotificationCluster cluster;
 
     // 가져갈 작업을 잠그고 PROCESSING으로 바꾼 뒤 커밋. 반환된 작업만 보내면 된다
     @Transactional
@@ -36,7 +37,9 @@ public class NotificationJobProcessor {
         List<String> kindNames = kinds.stream().map(Enum::name).toList();
         List<NotificationJob> claimed = new ArrayList<>();
 
-        List<NotificationJob> candidates = repository.lockClaimable(kindNames, now, limit);
+        List<NotificationJob> candidates = cluster.enabled()
+                ? repository.lockClaimableRouted(kindNames, now, limit, cluster.instanceId())
+                : repository.lockClaimable(kindNames, now, limit);
         for (NotificationJob job : candidates) {
             // 멈췄던 REFRESH·QUEUE인데 같은 매장에 새 PENDING이 있으면, 그쪽이 최신 상태를 보낸다
             if (job.getStatus() == NotificationJobStatus.PROCESSING && hasNewerPending(job)) {
@@ -99,10 +102,10 @@ public class NotificationJobProcessor {
 
     private boolean hasNewerPending(NotificationJob job) {
         return switch (job.getKind()) {
-            case REFRESH -> repository.existsByKindAndStoreIdAndStatus(
-                    NotificationJobKind.REFRESH, job.getStoreId(), NotificationJobStatus.PENDING);
-            case QUEUE -> repository.existsByKindAndStoreIdAndWaitingDateAndStatus(
-                    NotificationJobKind.QUEUE, job.getStoreId(), job.getWaitingDate(),
+            case REFRESH -> repository.existsByKindAndStoreIdAndInstanceIdAndStatus(
+                    NotificationJobKind.REFRESH, job.getStoreId(), job.getInstanceId(), NotificationJobStatus.PENDING);
+            case QUEUE -> repository.existsByKindAndStoreIdAndWaitingDateAndInstanceIdAndStatus(
+                    NotificationJobKind.QUEUE, job.getStoreId(), job.getWaitingDate(), job.getInstanceId(),
                     NotificationJobStatus.PENDING);
             case NOTIFY, PUSH -> false;
         };

@@ -1,6 +1,7 @@
 package com.catchtable.notification.service;
 
 
+import com.catchtable.notification.job.NotificationCluster;
 import com.catchtable.notification.repository.SseEmitterRepository;
 import com.catchtable.notification.job.SseTransportConfiguration;
 import lombok.RequiredArgsConstructor;
@@ -18,6 +19,7 @@ public class NotificationService {
 
     private static final long TIMEOUT_MILLIS=30*60*1000L;
     private final SseEmitterRepository emitterRepository;
+    private final NotificationCluster cluster;
 
     public SseEmitter subscribe(Long memberId)
     {
@@ -27,7 +29,10 @@ public class NotificationService {
         emitter.onTimeout(emitter::complete);
         emitter.onError(e -> remove.run());
 
-        SseTransportConfiguration.onSubscriptionReady(() -> emitterRepository.save(memberId, emitter), remove);
+        SseTransportConfiguration.onSubscriptionReady(() -> {
+            emitterRepository.save(memberId, emitter);
+            cluster.register(memberId); // 다른 앱이 만든 이 수신자의 작업을 이 앱이 가져가게 한다
+        }, remove);
         send(memberId, emitter, SseEmitter.event().name("connect").data("connected"));
 
         return emitter;

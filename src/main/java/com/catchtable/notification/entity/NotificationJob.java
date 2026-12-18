@@ -60,6 +60,10 @@ public class NotificationJob {
     @Column(columnDefinition = "jsonb", updatable = false)
     private String payload;
 
+    // REFRESH·QUEUE 앱별 작업: 이 앱만 가져간다 (notification.cluster.enabled). 원래 작업은 null
+    @Column(name = "instance_id", length = 64, updatable = false)
+    private String instanceId;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 16)
     private NotificationJobStatus status;
