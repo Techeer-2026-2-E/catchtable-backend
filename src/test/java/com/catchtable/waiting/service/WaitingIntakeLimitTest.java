@@ -138,6 +138,44 @@ class WaitingIntakeLimitTest {
         assertThat(meters.get("waiting.intake.stalled.lanes").gauge().value()).isZero();
     }
 
+    // F8: 앱 여러 대. 재시작해 표본이 짧은 앱은 다른 앱이 쓴 한도(멈춤 = 대기 건수)를 NULL로 덮지 않는다.
+    @Test
+    void aRestartedAppWithAShortHistoryLeavesAnotherAppsBoundAlone() {
+        var restarted = limit(true);
+        day(1000, 500, 20, 500); // the other app found the lane stalled
+        restarted.refresh();
+        clock.advance(2_000);
+        day(1000, 500, 20, 500);
+        restarted.refresh();
+        clock.advance(5_000);
+        day(1000, 500, 20, 500);
+        restarted.refresh();
+        verify(repo, never()).setTimeLimit(anyLong(), any(), any());
+        // with a full window of its own it reaches the same verdict, and a drain is written at once
+        clock.advance(4_000);
+        day(1000, 500, 20, 500);
+        restarted.refresh();
+        verify(repo, never()).setTimeLimit(anyLong(), any(), any());
+        clock.advance(1_000);
+        day(1000, 490, 30, 500); // 10 drained over the 10 seconds kept -> 1 per second
+        restarted.refresh();
+        verify(repo).setTimeLimit(STORE, DAY, 60);
+    }
+
+    // 모든 앱이 재시작해도 낡은 한도는 한 창(10초 + 갱신 주기) 안에 정리된다: 한가한 레인은 창이 차면 NULL로 지운다.
+    @Test
+    void aStaleBoundIsClearedOnceAFullWindowShowsAnIdleLane() {
+        var limits = limit(true);
+        day(1000, 0, 20, 500);
+        limits.refresh();
+        clock.advance(5_000);
+        limits.refresh();
+        verify(repo, never()).setTimeLimit(anyLong(), any(), any());
+        clock.advance(5_000);
+        limits.refresh();
+        verify(repo).setTimeLimit(STORE, DAY, null);
+    }
+
     @Test
     void switchedOffKeepsTheOriginalContractAndClearsStaleBounds() {
         var limits = limit(false);
