@@ -27,6 +27,6 @@ case "$1" in
     rm -f tools/hardening-measure/loadgen/loadgen ;;
   pull)
     mkdir -p "$HOME/$EXP/results"
-    rsync -a "$HOST:$EXP/results/" "$HOME/$EXP/results/" ;;
+    rsync -a --update "$HOST:$EXP/results/" "$HOME/$EXP/results/" ;; # 이 맥북에서 고친 README 등 더 새 파일은 덮지 않는다
   *) echo "usage: sync.sh jar|push|pull" >&2; exit 2 ;;
 esac

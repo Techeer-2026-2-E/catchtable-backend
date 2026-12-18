@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 topic=$1 jar=$2 sw=$3; shift 3; ns=${*:-1 3}
 log=../results/$topic/batch-$jar-$sw.log; mkdir -p "$(dirname "$log")"
 case $topic in
-  waiting) cases="open1s spread10s limit" ;;
+  waiting) cases=${CASES:-"open1s spread10s limit"} ;;
   redis-outage) cases=${CASES:-"refuse pause"} ;; # 고부하: CASES="refuse-hi pause-hi"
   notification) cases="all" ;;
 esac

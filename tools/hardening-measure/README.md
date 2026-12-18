@@ -14,6 +14,10 @@
 | `waiting/`, `redis-outage/`, `notification/` | 주제별 fixture, 1회 실행(`run.sh`), 1회 요약(`analyze.py`) |
 | `batch.sh` | 한 주제의 전 조건(앱 1·3대 × 경우 × 3회)을 차례로 돈다. Redis 장애 고부하는 `CASES="refuse-hi pause-hi"` |
 | `finalize.sh` | 배치 뒤 `report.py`와 `dash.py`를 차례로 실행한다 |
+| `queue.sh` | `queue.txt`의 명령을 한 줄씩 꺼내 차례로 실행한다(측정 대기열). 측정 중에는 `apps_down` 등 컨테이너를 직접 지우지 않는다 |
+| `compare.py` | 세 변형(도입 전, 끔, 켬)의 조건별 비교표 `compare-<켬>.md` |
+| `hprof_top.py` | JDK 없이 힙 덤프의 클래스별 얕은 크기 상위를 낸다 |
+| `waiting/diag-heap.sh` | 힙 진단(JDK 이미지, 힙 덤프, 클래스 히스토그램). 전후 비교에 쓰지 않는다 |
 | `report.py` | 주제별 회차 표(`summary-runs.csv`)와 조건별 요약(`summary.md`) |
 | `dash.py` | 회차마다 Grafana 패널 PNG(`panels/`)를 남긴다. 같은 패널, 같은 Y축, 회차 시작 기준 같은 길이의 시간 범위 |
 
@@ -65,6 +69,8 @@ for sw in off n1 n12 n123; do ./batch.sh notification h-<짧은해시> $sw; done
 ```
 
 소요 시간(도입 전 실측): 웨이팅 회당 1대 약 50초·3대 2~3분(18회 약 25분), Redis 장애 회당 약 1분 40초(12회 약 20분, 고부하 12회 약 20분), 알림 회당 약 2분 30초(6회 약 15분), 패널 렌더 회당 약 7초. 앱 대수만 고르려면 `./batch.sh <topic> <jar> <switch> 3`처럼 끝에 대수를 준다.
+
+`switches/<이름>.profile`에 `big`이 있으면 앱 1대를 heap 2g·메모리 3g, Tomcat·nginx 연결 상한을 올린 증설 프로필로 띄운다(1만 명 전원 SSE 구독 조건). 발표용 패널은 `SLIDE=1`(밝은 테마, 한글 제목, `panels-slide/`), 전후 같은 Y축은 `SAME_AXIS=1 python3 dash.py <topic> <회차...>`로 그린다. 웨이팅 회차가 멈추면(접수표가 남거나 풀 시간 초과) `pg-activity-end.csv`, 스레드 덤프 3회, 가상 스레드 JSON 덤프를 남긴다.
 
 새 스위치는 `switches/<이름>.env`에 환경변수 한 줄씩 넣는다. Y축을 넘는 패널이 있으면 `dash.py`의 Y축 최대값을 올리고 전후 회차를 모두 다시 그린다. Prometheus 자료는 `cth-prom-data` 볼륨에 60일 남는다.
 
