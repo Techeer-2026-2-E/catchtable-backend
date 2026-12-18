@@ -42,6 +42,7 @@ for _ in $(seq 1 60); do
 done
 echo "notify_drain_end=$(date +%s)" >> "$out/meta.txt"
 psqlc cth_run -c "COPY (SELECT kind, coalesce(event_type,'') AS event_type, status, coalesce(result,'') AS result, count(*) AS n,
+    count(*) FILTER (WHERE attempt_count > 1) AS retried,
     round(extract(epoch FROM max(finished_at)-min(created_at))::numeric,3) AS span_s
   FROM notification_job GROUP BY 1,2,3,4 ORDER BY 1,2,3,4) TO STDOUT WITH CSV HEADER" > "$out/notify-jobs.csv"
 # 멈춤 진단용: 끝에 남은 DB 세션(트랜잭션 나이, 대기 이벤트, 쿼리 앞부분)과 앱 스레드 덤프(SIGQUIT → 표준 출력)
