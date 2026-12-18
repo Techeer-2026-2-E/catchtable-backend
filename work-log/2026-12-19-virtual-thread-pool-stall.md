@@ -28,6 +28,17 @@ Spring 콜백(`afterCommit`)에서 두 번째 연결을 얻는 경로도 확인�
 - 1번은 N1이 만든 것이다. origin/dev의 구독 준비 콜백은 메모리 저장(`emitterRepository.save`)만 해서 모니터 안에서 DB를 기다리지 않는다.
 - 2번은 origin/dev에도 같은 코드가 있다(`synchronized reconcile` + `ledger.lanes()`, 비동기 접수의 가상 요청 스레드). 풀이 붐비면 dev에서도 같은 방식으로 멈출 수 있는 잠재 문제다. 측정에서 스위치를 모두 끈 조건(w-off)으로는 아직 나타나지 않았다.
 
+### 스레드 덤프로 확인 (2026-12-19, 3app-spread10s-r1)
+
+D가 앱 3대(앱마다 CPU 1, 풀 4) 조건에서 멈춤을 다시 재현했다. 스레드 덤프와 `pg_stat_activity`를 남겼다(Mac mini `results/waiting/raw/h-e7eea40-w-all/3app-spread10s-r1/`).
+
+- `pg_stat_activity`: 앱마다 연결 3~4개가 `idle in transaction`(wait `ClientRead`)으로 312~464초 열려 있었다. 마지막 쿼리는 대부분 접수표 조회(`SELECT r.*,w.wait_number,...queued_ahead`)였다. 그 밖에 `notification_job` 갱신·조회, JDBC 배열 타입 조회가 하나씩 있었다. DB는 결과를 보냈고 앱의 다음 명령을 기다렸다. 즉 연결을 쥔 스레드가 결과를 받고도 진행하지 못했다.
+- 세 앱 모두 캐리어(`ForkJoinPool-1-worker-1/2`) 2개가 다 가상 스레드를 싣고 있었다. jstack은 가상 스레드 스택을 보여 주지 않는다.
+- 앱 2·3: 발급 스케줄러 `waiting-receipt-2`(플랫폼)가 `WaitingDispatch.reconcile` 모니터를 쥔 채(`- locked ... WaitingDispatch`) `ReceiptWorkRepository.lanes`에서 Hikari 연결을 기다렸다. 같은 모니터는 즉시 발급 경로(`afterCommit`)의 가상 요청 스레드도 잡으므로, 그 스레드들은 모니터 진입에서 캐리어를 쥔 채 멈춘다. 원인 2와 맞다.
+- 앱 1: 덤프 시점에 `WaitingDispatch` 모니터를 쥔 플랫폼 스레드는 없었다. 캐리어 2개를 무엇이 잡았는지는 jstack으로 보이지 않는다. 원인 1(구독 준비 콜백, 모니터 주인이 가상 스레드라 jstack에 안 보임)이거나 원인 2가 잠깐 풀린 순간일 수 있다.
+- `WaitingIntakeLimit.refresh`도 모니터 안에서 연결을 기다렸다(앱 2·3). 하지만 이 모니터는 플랫폼 스케줄러만 잡으므로 캐리어를 묶지 않는다.
+- 이 밖에 연결을 쥔 채 다른 것을 기다리는 플랫폼 스레드는 없었다. 하트비트·결제·메트릭·취소 정리는 모두 연결을 기다리는 쪽이었다. 다른 원인은 찾지 못했다.
+
 ## 변경
 
 - `WaitingDispatch.reconcile`: `synchronized` 대신 `ReentrantLock`을 쓴다. 가상 스레드는 잠금 대기와 그 안의 풀 대기에서 캐리어를 놓는다. 한 번에 하나만 훑는 기존 동작은 그대로다. 스위치와 상관없는 기본 경로다.
@@ -52,6 +63,6 @@ Spring 콜백(`afterCommit`)에서 두 번째 연결을 얻는 경로도 확인�
 
 ## 남은 점
 
-- 스레드 덤프로 실제 묶인 경로 확인(D가 다음 회차부터 남긴다).
+- 가상 스레드 스택까지 보려면 `jcmd <pid> Thread.dump_to_file -format=json <파일>`이 필요하다. jstack(`Thread.print`)은 캐리어만 보여 준다.
 - 같은 조건(w-all 1app-spread10s) 재측정.
 - 다른 `synchronized` 중 가상 스레드에서 오래 멈출 수 있는 곳: `ResponseBodyEmitter.send`(Spring 6.1, synchronized)와 `SseServletOutput` 쓰기 대기. 둘 다 DB 연결을 기다리지 않는다. `Object.wait`는 JDK 21이 캐리어를 보충한다. 이번에는 고치지 않았다.
