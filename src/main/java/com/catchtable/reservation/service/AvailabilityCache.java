@@ -79,6 +79,12 @@ public class AvailabilityCache {
     private final boolean localFirst;
     // Last published invalidation this app applied to its local copy. Starts at 0: the first drain replays the retained rows.
     private long localSeen;
+    // Redis outage only: an expired local copy may still answer for this long while one background refresh per key runs.
+    private final Duration staleFor;
+    // When this app last finished reading the invalidation feed. Stale copies are served only while it is current.
+    private volatile Instant localCurrentAt;
+    private final java.util.Set<Query> refreshing=ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.Executor refresher=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
     private volatile boolean tracking;
     private UUID connectionGeneration;
     private final ConcurrentHashMap<Flight,CompletableFuture<AvailabilityResponse>> flights=new ConcurrentHashMap<>();
@@ -90,7 +96,13 @@ public class AvailabilityCache {
             @Value("${availability.cache.db-permits:0}") int permits,
             @Value("${availability.cache.db-wait:100ms}") Duration bypassWait,
             DataSource pool,
-            @Value("${availability.cache.local-first.enabled:false}") boolean localFirst) {
+            @Value("${availability.cache.local-first.enabled:false}") boolean localFirst,
+            @Value("${availability.cache.stale-on-outage.enabled:false}") boolean staleOnOutage,
+            @Value("${availability.cache.stale-on-outage.max-stale:5s}") Duration maxStale) {
+        // Only the local-first feed removes invalidated copies, so without it an expired copy could be a deleted one.
+        if(staleOnOutage && !localFirst) throw new IllegalArgumentException("stale-on-outage requires availability.cache.local-first.enabled");
+        if(maxStale.isNegative()) throw new IllegalArgumentException("Stale window must not be negative");
+        this.staleFor=staleOnOutage ? maxStale : Duration.ZERO;
         if(permits<0) throw new IllegalArgumentException("Cache bypass permits must be 0 (derive from the pool) or positive");
         if(bypassWait.isNegative()) throw new IllegalArgumentException("Cache bypass wait must not be negative");
         this.redis=redis;this.source=source;this.json=json;this.db=db;this.metrics=metrics;this.clock=clock;
@@ -103,7 +115,7 @@ public class AvailabilityCache {
                 .maximumWeight(LOCAL_SLOT_BUDGET).weigher((Query q,Local v)->v.value().slots().size()+1)
                 .expireAfter(new Expiry<Query,Local>() {
                     @Override public long expireAfterCreate(Query q,Local v,long now) {
-                        return Math.max(0,Duration.between(clock.instant(),v.expiresAt()).toNanos());
+                        return Math.max(0,Duration.between(clock.instant(),v.expiresAt().plus(staleFor)).toNanos());
                     }
                     @Override public long expireAfterUpdate(Query q,Local v,long now,long left) { return expireAfterCreate(q,v,now); }
                     @Override public long expireAfterRead(Query q,Local v,long now,long left) { return left; }
@@ -173,6 +185,12 @@ public class AvailabilityCache {
                         values.size()>2 && values.get(2) instanceof Long ttl ? ttl : -1);
             });
         } catch(RedisException down) {
+            Local old=staleFor.isZero() ? null : servableStale(query);
+            if(old!=null) {
+                metrics.counter("availability.cache.stale.served").increment();
+                refreshInBackground(query);
+                return new Read(old.value(),null);
+            }
             return new Read(compute(query,null),null);
         }
         if(!lookup.json().isEmpty()) {
@@ -191,7 +209,9 @@ public class AvailabilityCache {
         return new Read(compute(query,lookup.key()),null);
     }
 
-    private AvailabilityResponse compute(Query query,String key) {
+    private AvailabilityResponse compute(Query query,String key) { return compute(query,key,false); }
+
+    private AvailabilityResponse compute(Query query,String key,boolean background) {
         if(key==null && !localFirst) {
             Local cached=fresh(query);
             if(cached!=null) {
@@ -209,9 +229,9 @@ public class AvailabilityCache {
                 return leader.get(5,TimeUnit.SECONDS);
             } catch(InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw busy();
+                throw busy(background);
             } catch(TimeoutException e) {
-                throw busy();
+                throw busy(background);
             } catch(ExecutionException e) {
                 if(e.getCause() instanceof RuntimeException cause) throw cause;
                 if(e.getCause() instanceof Error cause) throw cause;
@@ -227,7 +247,7 @@ public class AvailabilityCache {
                 } catch(InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
-                if(!permit) throw busy();
+                if(!permit) throw busy(background);
                 metrics.counter("availability.cache.bypass").increment();
                 var day=AvailabilityReadPool.read(()->source.cacheableDay(query.store(),query.date(),query.party(),clock.instant()));
                 value=day.response();
@@ -279,8 +299,37 @@ public class AvailabilityCache {
 
     boolean cachedLocally(long store,LocalDate date,int party) { return fresh(new Query(store,date,party))!=null; }
 
-    private BusinessException busy() {
-        metrics.counter("availability.cache.busy").increment();
+    // Expired but within the stale window, and the invalidation feed was read within the last second: an invalidated
+    // copy has already been removed (up to the same ~0.1s feed delay as local-first), so it cannot come back here.
+    private Local servableStale(Query query) {
+        Local cached=local.getIfPresent(query);
+        Instant now=clock.instant(),current=localCurrentAt;
+        if(cached==null || current==null || now.isAfter(current.plusSeconds(1))) return null;
+        return now.isBefore(cached.expiresAt().plus(staleFor)) ? cached : null;
+    }
+
+    // Same permit, wait and read pool as a foreground DB computation, on its own thread so the request is not held.
+    private void refreshInBackground(Query query) {
+        if(!refreshing.add(query)) return;
+        try {
+            refresher.execute(()->{
+                try {
+                    compute(query,null,true);
+                    metrics.counter("availability.cache.stale.refresh").increment();
+                } catch(RuntimeException failed) {
+                    metrics.counter("availability.cache.stale.refresh.failure").increment();
+                } finally {
+                    refreshing.remove(query);
+                }
+            });
+        } catch(java.util.concurrent.RejectedExecutionException closed) {
+            refreshing.remove(query);
+        }
+    }
+
+    // A failed background refresh is not a 503: the caller already got the stale copy.
+    private BusinessException busy(boolean background) {
+        if(!background) metrics.counter("availability.cache.busy").increment();
         return new BusinessException(ErrorCode.AVAILABILITY_BUSY);
     }
 
@@ -361,10 +410,11 @@ public class AvailabilityCache {
     }
 
     private void evictLocal() {
+        Instant asOf=clock.instant();
         List<Published> rows;
         do {
             rows=published(localSeen,1024);
-            if(rows.isEmpty()) return;
+            if(rows.isEmpty()) break;
             var dates=new java.util.HashMap<Long,java.util.Set<String>>();
             for(var row:rows) dates.computeIfAbsent(row.store(),k->new java.util.HashSet<>()).addAll(List.of(row.scopes()));
             local.asMap().keySet().removeIf(q->{
@@ -373,5 +423,6 @@ public class AvailabilityCache {
             });
             localSeen=rows.getLast().seq();
         } while(rows.size()==1024);
+        localCurrentAt=asOf;
     }
 }
