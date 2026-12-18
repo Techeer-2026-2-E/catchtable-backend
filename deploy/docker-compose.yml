@@ -70,6 +70,9 @@ services:
       # 예약 가능 조회 캐시. 최대 2초 전 값을 줄 수 있다. Redis가 끊기면 DB로 계산한다. 끄려면 .env에 false.
       AVAILABILITY_CACHE_ENABLED: ${AVAILABILITY_CACHE_ENABLED:-true}
       AVAILABILITY_CACHE_URI: redis://redis:6379/0
+      # 예약 가능 시간 계산 전용 조회 풀. 켜면 위 Hikari 12개를 쓰기 8 + 조회 4로 나눈다(SIZE 0은 1/3). 기본은 단일 풀.
+      AVAILABILITY_READ_POOL_ENABLED: ${AVAILABILITY_READ_POOL_ENABLED:-false}
+      AVAILABILITY_READ_POOL_SIZE: ${AVAILABILITY_READ_POOL_SIZE:-0}
       # 호출 알림톡. simulation은 외부로 보내지 않고 발송 결과만 기록한다.
       # 실제 발송은 ALIMTALK_MODE=solapi와 SOLAPI_* 값이 모두 필요하다(docs/frontend/feature-17-alimtalk.md).
       ALIMTALK_ENABLED: ${ALIMTALK_ENABLED:-true}

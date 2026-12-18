@@ -1,5 +1,6 @@
 package com.catchtable.reservation.service;
 
+import com.catchtable.global.config.AvailabilityReadPool;
 import com.catchtable.global.exception.BusinessException;
 import com.catchtable.global.exception.ErrorCode;
 import com.catchtable.global.redis.RedisEndpoint;
@@ -105,7 +106,9 @@ public class AvailabilityCache {
     }
 
     // A third of the pool: the rest stays for reservation, waiting and payment writes that need it during the same outage.
+    // With the dedicated read pool, writes are isolated by the pool itself, so the whole read pool serves this path.
     static int derivedPermits(DataSource pool) {
+        if(pool instanceof AvailabilityReadPool.Routing routing) return routing.readPool().getMaximumPoolSize();
         try {
             if(pool!=null && pool.isWrapperFor(HikariDataSource.class))
                 return Math.max(1,pool.unwrap(HikariDataSource.class).getMaximumPoolSize()/3);
@@ -139,7 +142,7 @@ public class AvailabilityCache {
     }
 
     private Read read(long store,LocalDate date,int party) {
-        if(!enabled) return new Read(source.getAvailability(store,date,party),null);
+        if(!enabled) return new Read(AvailabilityReadPool.read(()->source.getAvailability(store,date,party)),null);
         if(party<1) return new Read(source.getAvailability(store,date,party),null); // same 400 as the uncached path
         Query query=new Query(store,date,party);
         if(!tracking) return new Read(compute(query,null),null);
@@ -208,13 +211,13 @@ public class AvailabilityCache {
                 }
                 if(!permit) throw busy();
                 metrics.counter("availability.cache.bypass").increment();
-                var day=source.cacheableDay(query.store(),query.date(),query.party(),clock.instant());
+                var day=AvailabilityReadPool.read(()->source.cacheableDay(query.store(),query.date(),query.party(),clock.instant()));
                 value=day.response();
                 if(clock.instant().isBefore(day.expiresAt())) local.put(query,new Local(value,day.expiresAt()));
             } else {
                 Instant start=clock.instant();
                 metrics.counter("availability.cache.compute").increment();
-                var day=source.cacheableDay(query.store(),query.date(),query.party(),start);
+                var day=AvailabilityReadPool.read(()->source.cacheableDay(query.store(),query.date(),query.party(),start));
                 value=day.response();
                 if(clock.instant().isBefore(day.expiresAt())) {
                     try {

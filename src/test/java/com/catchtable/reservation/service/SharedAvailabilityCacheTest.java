@@ -1,5 +1,6 @@
 package com.catchtable.reservation.service;
 
+import com.catchtable.global.config.AvailabilityReadPool;
 import com.catchtable.global.exception.BusinessException;
 import com.catchtable.global.exception.ErrorCode;
 import com.catchtable.global.redis.RedisEndpoint;
@@ -187,6 +188,11 @@ class SharedAvailabilityCacheTest {
         assertThat(AvailabilityCache.derivedPermits(pool(4))).isEqualTo(1);
         assertThat(AvailabilityCache.derivedPermits(pool(2))).isEqualTo(1);
         assertThat(AvailabilityCache.derivedPermits(null)).isEqualTo(1);
+    }
+
+    // The dedicated read pool already isolates writes, so the whole read pool backs the permits.
+    @Test void readPoolPermitsAreTheWholeReadPool() {
+        assertThat(AvailabilityCache.derivedPermits(new AvailabilityReadPool.Routing(pool(8),pool(4)))).isEqualTo(4);
     }
 
     private static HikariDataSource pool(int size) {
