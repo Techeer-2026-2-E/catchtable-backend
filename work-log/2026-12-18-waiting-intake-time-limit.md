@@ -67,3 +67,11 @@
 - 창 전체를 덮는지 알 수 있도록 표본은 "창보다 오래된 것 중 가장 최근 1개"까지 남긴다(이전에는 창 밖 표본을 모두 지워 span이 항상 창보다 짧았다). 그래서 속도 계산 구간이 최대 창 + 갱신 주기(10.5초)가 된다.
 - 지표: `waiting.intake.stalled.lanes` 게이지(멈춤으로 본 오늘 레인 수) 추가. 멈춘 레인은 예상 대기 게이지에 넣지 않는다(무한대를 넣으면 그래프 축이 깨진다). 멈춤으로 막은 거절은 `waiting.intake.rejected{limit=time}`으로 센다.
 - 검증: `WaitingIntakeLimitTest.whenIssuingStopsForAWholeWindowNewIntakeIsBlockedUntilItDrainsAgain`(9초 멈춤은 직전 속도 한도 유지, 11초 멈춤은 한도 = 대기 500·게이지 1·Retry-After 10·time 거절, 다시 빠지면 속도 한도 50으로 복귀·게이지 0), `withoutARecentRateOnlyTheFixedCapacityApplies`(기동 직후·1초 미만·창보다 짧은 무발급·한가한 레인은 한도 없음). Clock은 가변 테스트 시계.
+
+## 2026-12-19 후속: 재시작한 앱이 다른 앱의 한도를 덮던 문제 (재검토 F8)
+
+- 문제: 앱마다 자기 메모리 표본으로 판정해 같은 `time_limit`에 쓴다. 멈춤 도중 앱 하나가 재시작하면 그 앱은 표본이 창보다 짧아 "모름"(NULL)을 쓰고, 다른 앱은 멈춤 한도(대기 건수)를 써서 0.5초마다 한도가 NULL과 대기 건수 사이를 오갔다. NULL인 순간에는 신규가 capacity까지 들어올 수 있었다.
+- 변경(`WaitingIntakeLimit`): 판정에 `decided`를 두고, 공유 한도는 **판정할 근거가 있는 앱만** 쓴다. 속도를 아는 경우(표본 1초 이상 + 빠진 건 있음), 멈춤(창 전체 무발급 + 대기 있음), 창 전체를 본 한가한 레인(대기 0 → NULL로 지움)이 근거 있음이다. 표본이 창보다 짧아 모르는 앱(기동·재시작 직후)은 쓰지 않는다.
+- 낡은 한도가 남지 않는 조건: 켜진 앱은 기동 후 최대 창 + 갱신 주기(10.5초) 안에 창 전체 표본을 갖고 위 셋 중 하나로 반드시 다시 쓴다. 그래서 모든 앱이 꺼졌다 켜져도 낡은 한도는 그 시간까지만 남는다. 스위치를 끈 앱은 기존대로 기동 때 남은 한도를 모두 지운다(`clearWhenDisabled`). 기록 시각 열은 이 조건으로 충분해 추가하지 않았다(마이그레이션 없음).
+- 비용: 재시작 직후 최대 10.5초는 재시작 전 한도가 그대로 쓰인다. 그 사이 발급이 다시 빠지면 1초 표본만으로 속도를 알게 되어 바로 새 한도를 쓴다.
+- 검증: `WaitingIntakeLimitTest.aRestartedAppWithAShortHistoryLeavesAnotherAppsBoundAlone`(짧은 표본 동안 다른 앱의 한도 500을 덮지 않고, 창이 차도 같은 판정이라 쓰지 않으며, 다시 빠지면 속도 한도 60을 씀), `aStaleBoundIsClearedOnceAFullWindowShowsAnIdleLane`(남은 한도 500이 있는 한가한 레인은 창이 찬 뒤 NULL로 지움).

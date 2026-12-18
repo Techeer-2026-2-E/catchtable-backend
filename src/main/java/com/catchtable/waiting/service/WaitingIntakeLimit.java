@@ -43,7 +43,8 @@ public class WaitingIntakeLimit {
     record Sample(long at, long drained) {}
 
     /** stalled: nothing drained for a whole window while receipts wait, so the expected wait is unbounded. */
-    record Estimate(int capacity, int pending, double rate, Integer limit, boolean stalled) {
+    /** decided: this app saw enough to set the shared bound. A short history (restart) must not overwrite another app's bound. */
+    record Estimate(int capacity, int pending, double rate, Integer limit, boolean stalled, boolean decided) {
         double expectedWaitSeconds() { return rate > 0 ? pending / rate : 0; }
     }
 
@@ -99,7 +100,7 @@ public class WaitingIntakeLimit {
             // Keep the newest sample at least one window old, so a full window can be told apart from a short history.
             while (samples.size() > 1 && now - second(samples).at() >= windowMs) samples.removeFirst();
             var estimate = estimate(day.capacity(), day.pending(), samples);
-            if (!Objects.equals(estimate.limit(), day.timeLimit())) receipts.setTimeLimit(day.storeId(), day.day(), estimate.limit());
+            if (estimate.decided() && !Objects.equals(estimate.limit(), day.timeLimit())) receipts.setTimeLimit(day.storeId(), day.day(), estimate.limit());
             next.put(lane, estimate);
             worst = Math.max(worst, estimate.expectedWaitSeconds());
             if (estimate.stalled()) stalled++;
@@ -121,12 +122,14 @@ public class WaitingIntakeLimit {
         long drained = samples.getLast().drained() - samples.getFirst().drained();
         // Issuing stopped: receipts wait and none left the queue for a whole window. Admit nobody new
         // (bound = current backlog) until the worker drains again; waiting receipts are unaffected.
-        if (drained <= 0 && pending > 0 && span >= windowMs) return new Estimate(capacity, pending, 0, Math.min(capacity, pending), true);
+        if (drained <= 0 && pending > 0 && span >= windowMs) return new Estimate(capacity, pending, 0, Math.min(capacity, pending), true, true);
         // Rate unknown (just started, history shorter than a window, or an idle lane):
         // apply only the fixed capacity, exactly as before this limit existed.
-        if (span < MIN_SPAN_MS || drained <= 0) return new Estimate(capacity, pending, 0, null, false);
+        // Only a full window may clear the shared bound (idle lane); a shorter history leaves it to apps that know.
+        // Every running app has a full window within window + refresh-ms, so a stale bound cannot outlive that.
+        if (span < MIN_SPAN_MS || drained <= 0) return new Estimate(capacity, pending, 0, null, false, span >= windowMs);
         double rate = drained * 1000.0 / span;
-        return new Estimate(capacity, pending, rate, (int) Math.min(capacity, Math.floor(rate * maxWaitSeconds)), false);
+        return new Estimate(capacity, pending, rate, (int) Math.min(capacity, Math.floor(rate * maxWaitSeconds)), false, true);
     }
 
     /** Counts a 429 by the limit that caused it and returns the exception to throw. */
