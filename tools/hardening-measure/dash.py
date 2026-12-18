@@ -39,7 +39,7 @@ def call(method, path, body=None):
             time.sleep(2 * (attempt + 1))
 
 
-def build(topic):
+def build(topic, auto=None):
     panels = []
     for i, (src, pid, ymax) in enumerate(PANELS[topic]):
         if src == 'custom':
@@ -56,11 +56,41 @@ def build(topic):
         p['title'] = f"{p['title']} [{src}#{pid}]"
         dflt = p.setdefault('fieldConfig', {}).setdefault('defaults', {})
         dflt['min'] = 0
+        if ymax is None and auto and auto.get(i) is not None: ymax = auto[i]
         if ymax is not None: dflt['max'] = ymax
         panels.append(p)
     dash = {'uid': f'cth-{topic}', 'title': f'cth {topic}', 'panels': panels, 'schemaVersion': 39, 'timezone': 'Asia/Seoul',
             'templating': {'list': [{'name': 'run', 'type': 'textbox', 'query': ''}]}}
     call('POST', '/api/dashboards/db', {'dashboard': dash, 'overwrite': True})
+    return panels
+
+
+def same_axis(topic, runs, panels):
+    """비교할 회차 전체에서 패널마다 최대값을 구해 Y축 최대로 쓴다(전후 PNG가 같은 축)."""
+    a, b = WINDOW[topic]; out = {}
+    for i, p in enumerate(panels):
+        top = 0.0
+        for run in runs:
+            t = start_of(run, topic)
+            run_id = next(l.split('=', 1)[1] for l in open(f'{run}/meta.txt').read().split('\n') if l.startswith('run_id='))
+            for tg in p.get('targets', []):
+                expr = tg['expr'].replace('$run', run_id).replace('$__rate_interval', '4s').replace('$__interval', '1s')
+                q = urllib.parse.urlencode({'query': expr, 'start': t + a, 'end': t + b, 'step': 1})
+                try:
+                    res = json.load(urllib.request.urlopen(f'http://127.0.0.1:19090/api/v1/query_range?{q}', timeout=30))['data']['result']
+                except Exception:
+                    continue
+                for series in res:
+                    for _, v in series['values']:
+                        try:
+                            x = float(v)
+                        except ValueError:
+                            continue
+                        if x == x and x != float('inf'): top = max(top, x)
+        if top > 0:
+            mag = 10 ** (len(str(int(top * 1.1))) - 1)  # 보기 좋은 값으로 올림
+            out[i] = (int(top * 1.1 / mag) + 1) * mag if top * 1.1 >= 1 else round(top * 1.1, 3)
+    return out
 
 
 def start_of(run, topic):
@@ -87,8 +117,12 @@ def render(topic, run):
 
 if __name__ == '__main__':
     topic = sys.argv[1]
-    build(topic)
-    redo = os.environ.get('REDO') == '1'  # 기본은 패널이 다 있는 회차를 건너뛴다(Y축을 바꿨으면 REDO=1)
+    panels = build(topic)
+    redo = os.environ.get('REDO') == '1'
+    if os.environ.get('SAME_AXIS') == '1':  # 넘긴 회차 전체를 같은 Y축으로 다시 그린다
+        axis = same_axis(topic, [r.rstrip('/') for r in sys.argv[2:]], panels)
+        build(topic, axis); redo = True
+        print('axis', {f'{i + 1:02d}': v for i, v in axis.items()}, flush=True)  # 기본은 패널이 다 있는 회차를 건너뛴다(Y축을 바꿨으면 REDO=1)
     for run in sys.argv[2:]:
         run = run.rstrip('/')
         if not redo and len([f for f in os.listdir(f'{run}/panels') if f.endswith('.png')] if os.path.isdir(f'{run}/panels') else []) == len(PANELS[topic]):
