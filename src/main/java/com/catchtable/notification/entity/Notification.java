@@ -66,10 +66,10 @@ public class Notification {
         return new Notification(memberId, type, targetId, message, eventKey, now);
     }
 
-    // 알림함 저장 대상 6종 (점주 화면 갱신·순번 변경은 저장 안 함)
+    // 알림함 저장 대상 고객 알림 (점주 화면 갱신·순번 변경은 저장 안 함)
     public static boolean isInboxType(NotificationType type) {
         return switch (type) {
-            case WAITING_CALLED, WAITING_EXPIRED, WAITING_CANCELED,
+            case WAITING_CALLED, WAITING_EXPIRED, WAITING_CANCELED, WAITING_REGISTERED,
                  RESERVATION_CONFIRMED, RESERVATION_CANCELED, RESERVATION_CHANGED -> true;
             case WAITING_CHANGED, WAITING_POSITION_CHANGED -> false;
         };
