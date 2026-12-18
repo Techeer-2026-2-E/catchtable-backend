@@ -115,8 +115,8 @@ public class NotificationJobWorker {
         } catch (NotificationJobSender.HandOff e) {
             try {
                 processor.handOff(job);
-            } catch (RuntimeException ignored) {
-                // 넘기지 못하면 lease 뒤 다시 시도된다
+            } catch (RuntimeException failed) {
+                log.warn("알림 작업을 다른 앱에 넘기지 못함, lease 뒤 다시 시도 jobId={}", job.getId(), failed);
             }
         } catch (NotificationJobSender.DeliveryRetry e) {
             // 같은 매장·회원의 다음 작업이 30초 lease 동안 막히지 않게 현재 시도의 lease만 줄인다.

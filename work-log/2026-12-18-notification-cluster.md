@@ -94,3 +94,10 @@ SSE 연결은 각 앱의 메모리(`SseEmitterRepository`)에만 있다. 앱이 
 ### L7. 정상 종료 때 행 삭제
 
 - `@PreDestroy`에서 이 앱의 행을 모두 지운다. 재시작한 앱 회원의 NOTIFY가 15초 만료를 기다리지 않고 "연결 없음"(N3면 즉시 푸시)이나 다시 연결한 앱으로 간다. 같은 테스트에서 확인.
+
+## 2026-12-19 정정: 수정분 재검토 반영 (F3, F4, F5, F11)
+
+- F3: 종료 때 하트비트 실행기를 멈춘 뒤 최대 1초 끝나기를 기다리고 행을 지운다. 진행 중인 갱신이 삭제 뒤에 행을 되살리지 않는다. 테스트 `heartbeatsRunOnTheirOwnThreadAndShutdownRemovesTheRows`(실행기 종료 확인).
+- F4: 넘기기(`handOff`)가 자기 행을 지운 뒤, 커밋되면 이 앱에 그 회원 연결이 다시 있는지 보고 있으면 다시 등록한다(`disconnected`와 같은 방식). 테스트 `aHandOffKeepsTheRowOfAMemberWhoReconnectedMeanwhile`.
+- F5: 넘기기 실패는 warn 로그를 남긴다. 넘겨받은 작업이 시도 횟수를 다 쓰면 `FAILED`(ATTEMPTS_EXCEEDED) 대신 `NO_CONNECTION`으로 끝낸다. 넘긴 작업은 "PENDING인데 시도 이력이 있음"으로 알아본다(보통 재시도는 PROCESSING의 lease 만료로 오고, PENDING으로 돌아가는 것은 넘기기뿐). 새 열(넘긴 횟수)을 두는 쪽보다 작고, 넘긴 작업은 보낼 연결을 찾지 못한 것이라 의미도 맞다. N3를 켜면 NO_CONNECTION이 바로 다음 단계(푸시)로 이어진다. 테스트 `aHandedOffJobThatRunsOutOfAttemptsEndsAsNoConnection`.
+- F11: cluster를 끈 가져가기(`lockClaimable`)의 순서 조건에도 `REFRESH_APP`·`QUEUE_APP`을 넣었다. 테스트 `appShareJobsKeepTheirOrderWithTheSwitchOff`.

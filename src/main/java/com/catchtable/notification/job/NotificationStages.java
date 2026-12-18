@@ -42,11 +42,14 @@ public class NotificationStages {
     public enum Channel { SSE, PUSH }
 
     private final boolean enabled;
+    private final boolean replayEnabled;
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final Clock clock;
     private final MeterRegistry meters;
     private final ObjectProvider<NotificationJobWorker> workers; // 워커 → 처리기 → 단계의 순환을 피해 늦게 찾는다
+    private static final long WAKE_BUCKET_MILLIS = 250;
+    private final java.util.Set<Long> scheduledWakes = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final ScheduledExecutorService timers = Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().daemon().name("notification-stage-timer").factory());
 
@@ -62,6 +65,7 @@ public class NotificationStages {
                     "notification.staged.enabled=true는 notification.replay.enabled=true와 함께 켜야 합니다.");
         }
         this.enabled = enabled;
+        this.replayEnabled = replayEnabled;
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.clock = clock;
@@ -85,9 +89,12 @@ public class NotificationStages {
                             update notification_job set not_before = null
                             where kind = 'PUSH' and job_key = ? and status = 'PENDING' and not_before is not null
                             """, pushKey) > 0) wakePushAfterCommit(at);
-                    releaseAlimtalk(job, at);
+                    // 단계 알림톡은 알림함 id로만 이어지므로 재전송(N2)이 꺼진 앱이 남긴 것은 없다 (검토 F6)
+                    if (replayEnabled) releaseAlimtalk(inboxId(job), at);
                     return;
                 }
+                Long notificationId = inboxId(job);
+                lockAlimtalk(notificationId); // PUSH 결과 기록과 순서를 맞춘다 (검토 F1)
                 // SSE로 썼으면 3초 기다려 확인을 받고, 연결이 없었으면(또는 보낼 수 없었으면) 바로 다음 단계.
                 // 이미 더 이른 시각(호출의 생성 + 3초 상한)이 정해져 있으면 그대로 둔다
                 OffsetDateTime next = job.getResult() == NotificationJobResult.SENT ? at.plus(SSE_ACK_WINDOW) : at;
@@ -96,23 +103,64 @@ public class NotificationStages {
                         where kind = 'PUSH' and job_key = ? and status = 'PENDING' and not_before > ?
                         """, next, pushKey, next);
                 if (released > 0) wakePushAfterCommit(next);
-                Boolean hasPush = jdbc.queryForObject(
-                        "select exists (select 1 from notification_job where kind = 'PUSH' and job_key = ?)",
-                        Boolean.class, pushKey);
-                // 웹 푸시 단계가 없으면(꺼짐 등) 알림톡이 SSE 다음 단계다
-                if (!Boolean.TRUE.equals(hasPush)) releaseAlimtalk(job, next);
+                Step push = step("PUSH", pushKey);
+                if (push == null) {
+                    releaseAlimtalk(notificationId, next); // 웹 푸시 단계가 없으면(꺼짐 등) 알림톡이 SSE 다음 단계다
+                } else if (push.finished() && push.result() != NotificationJobResult.SENT
+                        && push.result() != NotificationJobResult.ACKED) {
+                    // 호출 상한으로 먼저 끝난 푸시가 보내지 못했다(구독 없음 등). SSE 확인 대기 뒤 알림톡
+                    releaseAlimtalk(notificationId, next);
+                }
             }
             case PUSH -> {
                 if (!enabled) {
-                    releaseAlimtalk(job, at);
+                    if (replayEnabled) releaseAlimtalk(inboxId(job), at);
                     return;
                 }
                 if (job.getResult() == NotificationJobResult.ACKED) return;
-                releaseAlimtalk(job, job.getResult() == NotificationJobResult.SENT ? at.plus(PUSH_ACK_WINDOW) : at);
+                Long notificationId = inboxId(job);
+                if (job.getResult() == NotificationJobResult.SENT) {
+                    releaseAlimtalk(notificationId, at.plus(PUSH_ACK_WINDOW));
+                } else {
+                    // 푸시를 보내지 못했다. SSE를 보냈으면 그 결과 + 3초까지는 확인을 기다리고(검토 F1),
+                    // SSE가 아직 결과를 남기지 않았으면 보류로 두어 NOTIFY 결과 기록 때 푼다. 연결이 없었으면 바로
+                    lockAlimtalk(notificationId);
+                    String notifyKey = job.getJobKey().substring(0, job.getJobKey().length() - ":PUSH".length());
+                    Step notify = step("NOTIFY", notifyKey);
+                    if (notify == null || notify.finished()) {
+                        OffsetDateTime next = notify != null && notify.result() == NotificationJobResult.SENT
+                                && notify.finishedAt().plus(SSE_ACK_WINDOW).isAfter(at)
+                                ? notify.finishedAt().plus(SSE_ACK_WINDOW) : at;
+                        releaseAlimtalk(notificationId, next);
+                    }
+                }
                 afterCommit(() -> meters.counter("notification.staged.escalations", "to", "push").increment());
             }
             case REFRESH, QUEUE, REFRESH_APP, QUEUE_APP -> { }
         }
+    }
+
+    private record Step(String status, NotificationJobResult result, OffsetDateTime finishedAt) {
+        boolean finished() {
+            return "DONE".equals(status) || "FAILED".equals(status);
+        }
+    }
+
+    private Step step(String kind, String jobKey) {
+        List<Step> found = jdbc.query("""
+                select status, result, finished_at from notification_job where kind = ? and job_key = ?
+                """, (rs, i) -> new Step(rs.getString("status"),
+                        rs.getString("result") == null ? null : NotificationJobResult.valueOf(rs.getString("result")),
+                        rs.getObject("finished_at", OffsetDateTime.class)), kind, jobKey);
+        return found.isEmpty() ? null : found.getFirst();
+    }
+
+    // 같은 알림의 NOTIFY·PUSH 결과 기록이 동시에 와도 하나씩 판단하게 알림톡 행을 잠근다.
+    // READ COMMITTED라 잠금을 얻은 뒤의 조회는 먼저 커밋한 쪽의 결과를 본다
+    private void lockAlimtalk(Long notificationId) {
+        if (notificationId == null) return;
+        jdbc.query("select id from alimtalk_outbox where notification_id = ? for update",
+                (rs, i) -> rs.getObject(1), notificationId);
     }
 
     // 끈 상태로 기동하면 켠 상태에서 남은 보류 단계를 모두 푼다(기존 동시 발송과 같게). W3의 clearWhenDisabled와 같은 방식
@@ -136,7 +184,8 @@ public class NotificationStages {
         }
     }
 
-    // 다음 단계가 정해진 TX가 커밋되면 PUSH 레인을 그 시각에 깨운다 (검토 M4). 안전망(1초)을 기다리지 않는다
+    // 다음 단계가 정해진 TX가 커밋되면 PUSH 레인을 그 시각에 깨운다 (검토 M4). 안전망(1초)을 기다리지 않는다.
+    // 깨우기는 250ms 칸으로 합친다: 같은 칸에 이미 예약돼 있으면 새로 예약하지 않는다 (검토 F2)
     void wakePushAfterCommit(OffsetDateTime at) {
         afterCommit(() -> {
             NotificationJobWorker worker = workers == null ? null : workers.getIfAvailable();
@@ -144,14 +193,24 @@ public class NotificationStages {
             long delay = Math.max(0, Duration.between(OffsetDateTime.now(clock), at).toMillis());
             if (delay == 0) {
                 worker.wake(NotificationJobKind.PUSH);
-            } else {
-                try {
-                    timers.schedule(() -> worker.wake(NotificationJobKind.PUSH), delay, TimeUnit.MILLISECONDS);
-                } catch (RejectedExecutionException stopped) {
-                    // 종료 중
-                }
+                return;
+            }
+            long now = System.currentTimeMillis();
+            long bucket = (now + delay + WAKE_BUCKET_MILLIS - 1) / WAKE_BUCKET_MILLIS;
+            if (!scheduledWakes.add(bucket)) return;
+            try {
+                timers.schedule(() -> {
+                    scheduledWakes.remove(bucket);
+                    worker.wake(NotificationJobKind.PUSH);
+                }, bucket * WAKE_BUCKET_MILLIS - now, TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException stopped) {
+                scheduledWakes.remove(bucket); // 종료 중
             }
         });
+    }
+
+    int scheduledWakes() {
+        return scheduledWakes.size();
     }
 
     @PreDestroy
@@ -159,8 +218,7 @@ public class NotificationStages {
         timers.shutdownNow();
     }
 
-    private void releaseAlimtalk(NotificationJob job, OffsetDateTime at) {
-        Long notificationId = inboxId(job);
+    private void releaseAlimtalk(Long notificationId, OffsetDateTime at) {
         if (notificationId == null) return;
         jdbc.update("""
                 update alimtalk_outbox set next_attempt_at = ?, updated_at = ?
@@ -222,11 +280,15 @@ public class NotificationStages {
 
     // N2를 켠 서버의 작업 본문 eventId = 알림함 id
     private Long inboxId(NotificationJob job) {
+        String eventId;
         try {
-            return Long.valueOf(mapper.readTree(job.getPayload()).path("eventId").asText());
+            eventId = mapper.readTree(job.getPayload()).path("eventId").asText();
         } catch (Exception e) {
             return null;
         }
+        // UUID(재전송이 꺼진 때의 eventId)는 예외 없이 건너뛴다 (검토 F6)
+        if (eventId.isEmpty() || eventId.length() > 18 || !eventId.chars().allMatch(Character::isDigit)) return null;
+        return Long.valueOf(eventId);
     }
 
     private static void afterCommit(Runnable action) {

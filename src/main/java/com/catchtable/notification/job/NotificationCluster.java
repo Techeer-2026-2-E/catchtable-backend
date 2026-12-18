@@ -86,7 +86,15 @@ public class NotificationCluster {
     // 정상 종료: 이 앱의 연결 행을 지워 다른 앱이 15초 만료를 기다리지 않게 한다 (검토 L7)
     @PreDestroy
     public void shutdown() {
-        if (heartbeats != null) heartbeats.shutdownNow();
+        if (heartbeats != null) {
+            heartbeats.shutdownNow();
+            try {
+                // 진행 중인 갱신이 삭제 뒤에 행을 다시 넣지 않게 끝나기를 잠깐 기다린다 (검토 F3)
+                heartbeats.awaitTermination(1, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         if (!enabled) return;
         try {
             jdbc.update("delete from notification_connection where instance_id = ?", instanceId);
@@ -105,6 +113,15 @@ public class NotificationCluster {
             return;
         }
         if (!connections.connections(memberId).isEmpty()) register(memberId);
+    }
+
+    boolean heartbeatStopped() {
+        return heartbeats == null || heartbeats.isTerminated();
+    }
+
+    // 로컬 연결이 있으면 등록한다
+    void registerIfConnected(Long memberId) {
+        if (enabled && !connections.connections(memberId).isEmpty()) register(memberId);
     }
 
     // 이 앱의 이 수신자 행을 지운다
