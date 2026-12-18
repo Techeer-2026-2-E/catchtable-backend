@@ -1,0 +1,171 @@
+package com.catchtable.notification.job;
+
+import com.catchtable.notification.entity.NotificationJob;
+import com.catchtable.notification.entity.NotificationJobResult;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.util.List;
+
+// N3 단계적 전달 (notification.staged.enabled). SSE → (3초 안에 확인 없으면) 웹 푸시 → (호출만, 30초 안에 확인 없으면) 알림톡.
+// 다음 단계는 업무 TX에서 "보류"(먼 미래 시각)로 미리 저장하고, 앞 단계 결과를 기록하는 TX에서 실행 시각을 정한다.
+// 타이머가 DB 행이라 앱이 죽어도 사라지지 않고, 기존 작업 테이블의 lease·재시도·SKIP LOCKED를 그대로 쓴다.
+@Slf4j
+@Component
+public class NotificationStages {
+
+    // 앞 단계가 끝나기 전까지의 실행 시각 (자바 시각으로도 읽을 수 있는 값)
+    public static final OffsetDateTime HELD = OffsetDateTime.parse("9999-12-31T00:00:00Z");
+    static final Duration SSE_ACK_WINDOW = Duration.ofSeconds(3);
+    static final Duration PUSH_ACK_WINDOW = Duration.ofSeconds(30);
+
+    public enum Channel { SSE, PUSH }
+
+    private final boolean enabled;
+    private final JdbcTemplate jdbc;
+    private final ObjectMapper mapper;
+    private final Clock clock;
+    private final MeterRegistry meters;
+
+    public NotificationStages(@Value("${notification.staged.enabled:false}") boolean enabled,
+                              @Value("${notification.replay.enabled:false}") boolean replayEnabled,
+                              JdbcTemplate jdbc, ObjectMapper mapper, Clock clock, MeterRegistry meters) {
+        // 확인 API는 알림함 id(= N2의 SSE eventId)로 알림을 가리킨다. N2 없이 켜면 탭이 확인할 수 없어
+        // 모든 알림이 3초 뒤 푸시·알림톡으로 넘어가므로, 조용히 잘못 동작하는 대신 기동을 막는다
+        if (enabled && !replayEnabled) {
+            throw new IllegalStateException(
+                    "notification.staged.enabled=true는 notification.replay.enabled=true와 함께 켜야 합니다.");
+        }
+        this.enabled = enabled;
+        this.jdbc = jdbc;
+        this.mapper = mapper;
+        this.clock = clock;
+        this.meters = meters;
+    }
+
+    public boolean enabled() {
+        return enabled;
+    }
+
+    // 작업 결과를 기록하는 TX 안에서 호출 (NotificationJobProcessor). 다음 단계의 실행 시각을 정한다
+    void finished(NotificationJob job) {
+        if (!enabled) return;
+        OffsetDateTime at = job.getFinishedAt();
+        switch (job.getKind()) {
+            case NOTIFY -> {
+                // SSE로 썼으면 3초 기다려 확인을 받고, 연결이 없었으면(또는 보낼 수 없었으면) 바로 다음 단계
+                OffsetDateTime next = job.getResult() == NotificationJobResult.SENT ? at.plus(SSE_ACK_WINDOW) : at;
+                String pushKey = job.getJobKey() + ":PUSH";
+                jdbc.update("""
+                        update notification_job set not_before = ?
+                        where kind = 'PUSH' and job_key = ? and status = 'PENDING' and not_before = ?
+                        """, next, pushKey, HELD);
+                Boolean hasPush = jdbc.queryForObject(
+                        "select exists (select 1 from notification_job where kind = 'PUSH' and job_key = ?)",
+                        Boolean.class, pushKey);
+                // 웹 푸시 단계가 없으면(꺼짐 등) 알림톡이 SSE 다음 단계다
+                if (!Boolean.TRUE.equals(hasPush)) releaseAlimtalk(job, next);
+            }
+            case PUSH -> {
+                if (job.getResult() == NotificationJobResult.ACKED) return;
+                releaseAlimtalk(job, job.getResult() == NotificationJobResult.SENT ? at.plus(PUSH_ACK_WINDOW) : at);
+                afterCommit(() -> meters.counter("notification.staged.escalations", "to", "push").increment());
+            }
+            case REFRESH, QUEUE -> { }
+        }
+    }
+
+    private void releaseAlimtalk(NotificationJob job, OffsetDateTime at) {
+        Long notificationId = inboxId(job);
+        if (notificationId == null) return;
+        jdbc.update("""
+                update alimtalk_outbox set next_attempt_at = ?, updated_at = ?
+                where notification_id = ? and status = 'PENDING' and next_attempt_at = ?
+                """, at, OffsetDateTime.now(clock), notificationId, HELD);
+    }
+
+    // 확인된 알림의 보류·대기 단계는 보내지 않는다 (PushJobSender가 보내기 직전에 확인)
+    boolean isAcked(NotificationJob job) {
+        Long notificationId = inboxId(job);
+        if (notificationId == null) return false;
+        List<Boolean> acked = jdbc.queryForList(
+                "select acked_at is not null from notification where id = ?", Boolean.class, notificationId);
+        return !acked.isEmpty() && acked.getFirst();
+    }
+
+    // 수신 확인. 없는 알림·남의 알림이면 false(404). 두 번째부터는 아무것도 바꾸지 않고 true(204)
+    @Transactional
+    public boolean ack(Long memberId, Long notificationId, Channel channel) {
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        List<Acked> first = jdbc.query("""
+                update notification set acked_at = ?, ack_channel = ?
+                where id = ? and member_id = ? and acked_at is null
+                returning created_at, event_key
+                """, (rs, i) -> new Acked(rs.getObject("created_at", OffsetDateTime.class), rs.getString("event_key")),
+                now, channel.name(), notificationId, memberId);
+        if (first.isEmpty()) {
+            return Boolean.TRUE.equals(jdbc.queryForObject(
+                    "select exists (select 1 from notification where id = ? and member_id = ?)",
+                    Boolean.class, notificationId, memberId));
+        }
+        if (enabled) {
+            // 아직 보내지 않은 다음 단계를 취소한다. 이미 가져간(PROCESSING) 푸시는 보내기 직전 확인에서 멈춘다
+            jdbc.update("""
+                    update notification_job set status = 'DONE', result = 'ACKED', finished_at = ?, lease_until = null
+                    where kind = 'PUSH' and job_key = ? and status = 'PENDING'
+                    """, now, first.getFirst().eventKey() + ":" + memberId + ":PUSH");
+            jdbc.update("""
+                    update alimtalk_outbox set status = 'SKIPPED', last_error_code = 'ACKED', updated_at = ?
+                    where notification_id = ? and status = 'PENDING'
+                    """, now, notificationId);
+        }
+        Duration latency = Duration.between(first.getFirst().createdAt(), now);
+        afterCommit(() -> {
+            meters.counter("notification.acks", "channel", channel.name()).increment();
+            Timer.builder("notification.ack.latency")
+                    .description("알림 생성부터 첫 수신 확인까지")
+                    .tag("channel", channel.name())
+                    .publishPercentileHistogram()
+                    .minimumExpectedValue(Duration.ofMillis(1))
+                    .maximumExpectedValue(Duration.ofMinutes(5))
+                    .register(meters)
+                    .record(latency.isNegative() ? Duration.ZERO : latency);
+        });
+        return true;
+    }
+
+    private record Acked(OffsetDateTime createdAt, String eventKey) {}
+
+    // N2를 켠 서버의 작업 본문 eventId = 알림함 id
+    private Long inboxId(NotificationJob job) {
+        try {
+            return Long.valueOf(mapper.readTree(job.getPayload()).path("eventId").asText());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static void afterCommit(Runnable action) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.run();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                action.run();
+            }
+        });
+    }
+}

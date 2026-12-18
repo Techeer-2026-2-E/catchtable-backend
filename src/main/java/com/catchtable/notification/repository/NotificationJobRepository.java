@@ -57,6 +57,25 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
                            @Param("payload") String payload,
                            @Param("now") OffsetDateTime now);
 
+    // 단계적 전달(N3): 웹 푸시를 앞 단계가 끝날 때까지 보류(not_before = 먼 미래)로 저장
+    @Transactional
+    @Modifying
+    @Query(value = """
+            insert into notification_job
+                (kind, job_key, member_id, event_type, target_id, call_count, payload, status, created_at, not_before)
+            values ('PUSH', :jobKey, :memberId, :eventType, :targetId, :callCount,
+                    cast(:payload as jsonb), 'PENDING', :now, :notBefore)
+            on conflict (job_key) do nothing
+            """, nativeQuery = true)
+    int insertHeldPushIfAbsent(@Param("jobKey") String jobKey,
+                               @Param("memberId") Long memberId,
+                               @Param("eventType") String eventType,
+                               @Param("targetId") Long targetId,
+                               @Param("callCount") Integer callCount,
+                               @Param("payload") String payload,
+                               @Param("now") OffsetDateTime now,
+                               @Param("notBefore") OffsetDateTime notBefore);
+
     // 기존 PENDING도 업무 커밋까지 잠가 워커가 변경 전 목록을 읽지 않게 한다.
     @Transactional
     @Modifying
@@ -118,6 +137,7 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
             select j.* from notification_job j
             where j.kind in (:kinds)
               and (j.status = 'PENDING' or (j.status = 'PROCESSING' and j.lease_until <= :now))
+              and (j.not_before is null or j.not_before <= :now)
               and (j.kind <> 'NOTIFY' or not exists (
                   select 1 from notification_job p where p.kind = 'NOTIFY' and p.member_id = j.member_id
                     and p.status in ('PENDING', 'PROCESSING') and p.id < j.id))
@@ -141,6 +161,7 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
             select j.* from notification_job j
             where j.kind in (:kinds)
               and (j.status = 'PENDING' or (j.status = 'PROCESSING' and j.lease_until <= :now))
+              and (j.not_before is null or j.not_before <= :now)
               and (j.kind <> 'NOTIFY' or not exists (
                   select 1 from notification_job p where p.kind = 'NOTIFY' and p.member_id = j.member_id
                     and p.status in ('PENDING', 'PROCESSING') and p.id < j.id))
