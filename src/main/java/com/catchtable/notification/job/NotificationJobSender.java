@@ -41,6 +41,7 @@ public class NotificationJobSender {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final SseConnectionWriter writer;
+    private final NotificationCluster cluster;
 
     // NOTIFY: 저장해 둔 본문을 그대로 보냄
     public NotificationJobResult sendNotify(NotificationJob job, Runnable checkClaim) {
@@ -64,6 +65,7 @@ public class NotificationJobSender {
             return new FanoutResult(0, 0);
         }
         Long ownerId = owner.get();
+        cluster.forward(job, List.of(ownerId));
         if (!settings.allows(ownerId, NotificationType.WAITING_CHANGED)) {
             return new FanoutResult(1, 0);
         }
@@ -79,6 +81,8 @@ public class NotificationJobSender {
     // QUEUE: 지금 대기열을 조회해서, 연결된 손님에게 현재 순번을 보냄
     public FanoutResult sendQueue(NotificationJob job, Runnable checkClaim) {
         List<QueueRow> queue = targets.activeQueue(job.getStoreId(), job.getWaitingDate());
+        // 다른 앱에 연결된 손님은 그 앱이 순번을 다시 조회해 보낸다
+        cluster.forward(job, queue.stream().map(QueueRow::memberId).distinct().toList());
 
         // 연결 없는 손님은 설정 조회 없이 건너뛰고, 연결된 손님만 설정을 한 번에 확인
         List<Long> connected = queue.stream()

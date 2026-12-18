@@ -1,0 +1,140 @@
+package com.catchtable.notification.job;
+
+import com.catchtable.notification.entity.NotificationJob;
+import com.catchtable.notification.entity.NotificationJobKind;
+import com.catchtable.notification.repository.NotificationJobRepository;
+import com.catchtable.notification.repository.SseEmitterRepository;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.UUID;
+
+// 앱 간 알림 전달 (notification.cluster.enabled). 끄면 아무것도 하지 않고 앱 메모리 연결만 쓴다.
+// - 연결 등록: 이 앱에 SSE 연결이 있는 수신자를 notification_connection에 남기고 5초마다 확인 시각을 갱신한다.
+// - 깨우기 신호: 작업을 저장한 TX에서 pg_notify. 커밋될 때 모든 앱의 NotificationJobListener에 전달된다.
+@Slf4j
+@Component
+public class NotificationCluster {
+
+    static final String CHANNEL = "notification_job";
+    static final long HEARTBEAT_MILLIS = 5_000;
+    // 갱신 주기의 3배. 갱신 두 번을 연달아 놓쳐도(GC 멈춤, DB 순간 지연) 살아 있는 앱을 죽었다고 보지 않는다.
+    // SQL의 interval '15 seconds'와 같은 값이다
+    static final int EXPIRY_SECONDS = 15;
+    private static final int DELETE_AFTER_SECONDS = 60;
+
+    private final boolean enabled;
+    private final String instanceId;
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate tx;
+    private final SseEmitterRepository connections;
+    private final NotificationJobRepository jobs;
+
+    @Autowired
+    public NotificationCluster(@Value("${notification.cluster.enabled:false}") boolean enabled,
+                               JdbcTemplate jdbc, TransactionTemplate tx, SseEmitterRepository connections,
+                               NotificationJobRepository jobs) {
+        this(enabled, newInstanceId(), jdbc, tx, connections, jobs);
+    }
+
+    // 테스트에서 앱 여러 대를 흉내 낼 때 인스턴스 id를 정한다
+    NotificationCluster(boolean enabled, String instanceId, JdbcTemplate jdbc, TransactionTemplate tx,
+                        SseEmitterRepository connections, NotificationJobRepository jobs) {
+        this.enabled = enabled;
+        this.instanceId = instanceId;
+        this.jdbc = jdbc;
+        this.tx = tx;
+        this.connections = connections;
+        this.jobs = jobs;
+        if (enabled) log.info("알림 앱 간 전달 켜짐 instanceId={}", instanceId);
+    }
+
+    // 기동마다 새 값. 컨테이너에서는 HOSTNAME(컨테이너 id)을 앞에 붙여 로그에서 앱을 알아보게 한다
+    private static String newInstanceId() {
+        String host = System.getenv().getOrDefault("HOSTNAME", "app");
+        if (host.length() > 40) host = host.substring(0, 40);
+        return host + "-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    public boolean enabled() {
+        return enabled;
+    }
+
+    public String instanceId() {
+        return instanceId;
+    }
+
+    // 구독이 준비된 직후. 실패해도 다음 갱신(5초 안)에 다시 등록된다
+    public void register(Long memberId) {
+        if (!enabled) return;
+        try {
+            jdbc.update("""
+                    insert into notification_connection (member_id, instance_id, seen_at) values (?, ?, now())
+                    on conflict (member_id, instance_id) do update set seen_at = excluded.seen_at
+                    """, memberId, instanceId);
+        } catch (DataAccessException e) {
+            log.warn("알림 연결 등록 실패, 다음 갱신 때 다시 등록 memberId={}: {}", memberId, e.toString());
+        }
+    }
+
+    // 지금 연결된 수신자로 이 앱의 등록을 맞춘다. 끊긴 수신자 행은 지우고, 오래전에 죽은 앱의 행도 정리한다.
+    // 같은 TX의 now()로 갱신하고 그보다 오래된 이 앱의 행만 지운다. 연결 목록은 TX 시작 뒤에 읽어
+    // 그 사이 새로 등록된 행(시각이 같거나 늦음)을 지우지 않는다.
+    @Scheduled(fixedDelay = HEARTBEAT_MILLIS)
+    public void heartbeat() {
+        if (!enabled) return;
+        try {
+            tx.executeWithoutResult(status -> {
+                jdbc.queryForObject("select now()", Object.class); // 이 TX의 now()를 연결 목록을 읽기 전에 고정
+                Long[] members = connections.memberIds().toArray(Long[]::new);
+                jdbc.update("""
+                        insert into notification_connection (member_id, instance_id, seen_at)
+                        select m, ?, now() from unnest(?::bigint[]) m
+                        on conflict (member_id, instance_id) do update set seen_at = excluded.seen_at
+                        """, instanceId, members);
+                jdbc.update("delete from notification_connection where instance_id = ? and seen_at < now()", instanceId);
+                jdbc.update("delete from notification_connection where seen_at < now() - make_interval(secs => ?)",
+                        DELETE_AFTER_SECONDS);
+            });
+        } catch (DataAccessException e) {
+            log.warn("알림 연결 갱신 실패, 다음 주기에 다시 시도: {}", e.toString());
+        }
+    }
+
+    // 작업을 저장한 TX 안에서 호출. 커밋될 때 전달되고 롤백되면 버려진다. 같은 TX의 같은 신호는 하나로 합쳐진다
+    public void signal(NotificationJobKind kind) {
+        if (!enabled) return;
+        jdbc.queryForObject("select pg_notify(?, ?)", Object.class, CHANNEL, kind.name());
+    }
+
+    // REFRESH·QUEUE 원래 작업을 처리할 때: 수신자 연결이 있는 다른 앱마다 그 앱 몫의 작업을 만든다.
+    // 이 앱 몫은 호출한 쪽이 바로 보낸다. 반환값은 작업을 만든 앱 수
+    public int forward(NotificationJob job, Collection<Long> recipients) {
+        if (!enabled || job.getInstanceId() != null || recipients.isEmpty()) return 0;
+        Integer count = tx.execute(status -> {
+            List<String> others = jdbc.queryForList("""
+                    select distinct instance_id from notification_connection
+                    where member_id = any(?::bigint[]) and instance_id <> ?
+                      and seen_at > now() - make_interval(secs => ?)
+                    """, String.class, recipients.toArray(Long[]::new), instanceId, EXPIRY_SECONDS);
+            for (String other : others) {
+                if (job.getKind() == NotificationJobKind.REFRESH) {
+                    jobs.insertRefreshForInstance(job.getStoreId(), other, job.getCreatedAt());
+                } else {
+                    jobs.insertQueueForInstance(job.getStoreId(), job.getWaitingDate(), other, job.getCreatedAt());
+                }
+            }
+            if (!others.isEmpty()) signal(job.getKind());
+            return others.size();
+        });
+        return count == null ? 0 : count;
+    }
+}
