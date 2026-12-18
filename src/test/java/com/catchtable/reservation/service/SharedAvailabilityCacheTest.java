@@ -47,8 +47,114 @@ class SharedAvailabilityCacheTest {
     }
 
     private AvailabilityCache cache(int permits,Duration wait,boolean localFirst,boolean stale) {
+        return cache(permits,wait,localFirst,stale,false);
+    }
+
+    private AvailabilityCache cache(int permits,Duration wait,boolean localFirst,boolean stale,boolean recoveryGuard) {
         return new AvailabilityCache(redis,source,JsonMapper.builder().addModule(new JavaTimeModule()).build(),
-                db,meters,clock,true,"test:",permits,wait,null,localFirst,stale,Duration.ofSeconds(5));
+                db,meters,clock,true,"test:",permits,wait,null,localFirst,stale,Duration.ofSeconds(5),
+                recoveryGuard,Duration.ofSeconds(5));
+    }
+
+    // R5: Redis answers with misses for every key (the namespace was just replaced) and each DB computation is held
+    // until released. Returns how many computations ran at the same time at most.
+    private int missStorm(AvailabilityCache target,int keys,java.util.concurrent.atomic.AtomicInteger rejected) throws Exception {
+        var running=new java.util.concurrent.atomic.AtomicInteger();
+        var peak=new java.util.concurrent.atomic.AtomicInteger();
+        var release=new CountDownLatch(1);
+        when(source.cacheableDay(anyLong(),eq(day),eq(2),any())).thenAnswer(c->{
+            peak.accumulateAndGet(running.incrementAndGet(),Math::max);
+            try { release.await(5,TimeUnit.SECONDS); } finally { running.decrementAndGet(); }
+            return twoSeconds(response(c.getArgument(0),day));
+        });
+        try(var callers=Executors.newFixedThreadPool(keys)) {
+            var calls=new java.util.ArrayList<Future<?>>();
+            for(long store=1;store<=keys;store++) {
+                long id=store;
+                calls.add(callers.submit(()->{
+                    try { target.get(id,day,2); }
+                    catch(BusinessException busy) { rejected.incrementAndGet(); }
+                    return null;
+                }));
+            }
+            Thread.sleep(300); // well past the 50ms permit wait
+            release.countDown();
+            for(var call:calls) call.get(5,TimeUnit.SECONDS);
+        }
+        return peak.get();
+    }
+
+    private void redisUpWithMisses() {
+        redisUp(List.of("pinned","",-2L));
+        when(commands.eval(anyString(),eq(ScriptOutputType.INTEGER),any(String[].class),any(String[].class))).thenReturn(2000L);
+    }
+
+    @Test void recoveryGuardKeepsAMissStormWithinThePermits() throws Exception {
+        var guarded=cache(2,Duration.ofMillis(50),false,false,true);
+        redisUpWithMisses();
+        guarded.startTracking();
+        var rejected=new java.util.concurrent.atomic.AtomicInteger();
+        assertThat(missStorm(guarded,8,rejected)).isEqualTo(2);
+        assertThat(rejected.get()).isEqualTo(6);
+        assertThat(meters.get("availability.cache.recovery.limited").tag("outcome","rejected").counter().count()).isEqualTo(6);
+        assertThat(meters.get("availability.cache.recovery.limited").tag("outcome","permitted").counter().count()).isEqualTo(2);
+        assertThat(meters.get("availability.cache.busy").counter().count()).isEqualTo(6);
+        verify(commands,times(1)).set(eq("test:namespace"),anyString());
+    }
+
+    @Test void recoveryGuardEndsFiveSecondsAfterTheNamespaceIsReplacedAndRestartsOnTheNextOne() throws Exception {
+        var guarded=cache(1,Duration.ofMillis(50),false,false,true);
+        redisUpWithMisses();
+        guarded.startTracking();
+        when(source.cacheableDay(anyLong(),eq(day),eq(2),any())).thenAnswer(c->twoSeconds(response(c.getArgument(0),day)));
+        Instant replaced=clock.instant();
+        guarded.get(1,day,2); // first use of the connection replaces the namespace
+        var active=meters.get("availability.cache.recovery.active").gauge();
+        clock.set(replaced.plusSeconds(5).minusMillis(1));
+        assertThat(active.value()).isEqualTo(1);
+        clock.set(replaced.plusSeconds(5));
+        assertThat(active.value()).isZero();
+        var rejected=new java.util.concurrent.atomic.AtomicInteger();
+        assertThat(missStorm(guarded,4,rejected)).isEqualTo(4);
+        assertThat(rejected.get()).isZero();
+
+        // A reconnect is a new session generation: the namespace is replaced again and the guard starts over.
+        var reconnected=new RedisEndpoint.Session(UUID.randomUUID(),commands);
+        doAnswer(call->((Function)call.getArgument(0)).apply(reconnected)).when(redis).use(any());
+        guarded.get(9,day,2);
+        assertThat(active.value()).isEqualTo(1);
+    }
+
+    @Test void recoveryGuardStillJoinsConcurrentMissesForTheSameKey() throws Exception {
+        var guarded=cache(1,Duration.ofMillis(50),false,false,true);
+        redisUpWithMisses();
+        guarded.startTracking();
+        var entered=new CountDownLatch(1);var finish=new CountDownLatch(1);
+        when(source.cacheableDay(eq(1L),eq(day),eq(2),any())).thenAnswer(c->{entered.countDown();finish.await(5,TimeUnit.SECONDS);return twoSeconds(response(1L,day));});
+        try(var callers=Executors.newFixedThreadPool(2)) {
+            var a=callers.submit(()->guarded.get(1,day,2));
+            assertThat(entered.await(3,TimeUnit.SECONDS)).isTrue();
+            var b=callers.submit(()->guarded.get(1,day,2));
+            await().atMost(Duration.ofSeconds(3)).until(()->meters.find("availability.cache.join").counter()!=null);
+            Thread.sleep(100); // longer than the permit wait: the follower must not be rejected
+            finish.countDown();
+            assertThat(a.get(3,TimeUnit.SECONDS)).isEqualTo(b.get(3,TimeUnit.SECONDS));
+        }
+        verify(source,times(1)).cacheableDay(eq(1L),eq(day),eq(2),any());
+        assertThat(meters.find("availability.cache.busy").counter()).isNull();
+    }
+
+    // Off (the default): misses with Redis up never take a permit, even right after the namespace is replaced.
+    @Test void withoutRecoveryGuardMissesAreUnlimitedAsBefore() throws Exception {
+        var unguarded=cache(2,Duration.ofMillis(50),false,false,false);
+        redisUpWithMisses();
+        unguarded.startTracking();
+        var rejected=new java.util.concurrent.atomic.AtomicInteger();
+        assertThat(missStorm(unguarded,8,rejected)).isEqualTo(8);
+        assertThat(rejected.get()).isZero();
+        assertThat(meters.find("availability.cache.recovery.active").gauge()).isNull();
+        assertThat(meters.find("availability.cache.recovery.limited").counter()).isNull();
+        assertThat(unguarded.recovering()).isFalse();
     }
 
     // R3: while Redis is down an expired local copy answers for up to 5s more, and one background refresh replaces it.
