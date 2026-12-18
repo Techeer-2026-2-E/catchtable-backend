@@ -60,7 +60,7 @@ class LocalFirstInvalidationTest {
 
     private AvailabilityCache app(boolean localFirst) {
         return new AvailabilityCache(redis, source, json, jdbc, new SimpleMeterRegistry(), clock, true, PREFIX,
-                0, Duration.ofMillis(100), pool, localFirst, false, Duration.ofSeconds(5));
+                0, Duration.ofMillis(100), pool, localFirst, false, Duration.ofSeconds(5), false, Duration.ofSeconds(5));
     }
 
     @BeforeEach
@@ -158,7 +158,7 @@ class LocalFirstInvalidationTest {
         var meters = new SimpleMeterRegistry();
         try (var down = new RedisEndpoint(resources, "redis://127.0.0.1:1", Duration.ofMillis(150), "")) {
             var app = new AvailabilityCache(down, source, json, jdbc, meters, at, true, PREFIX,
-                    0, Duration.ofMillis(100), pool, true, true, Duration.ofSeconds(5));
+                    0, Duration.ofMillis(100), pool, true, true, Duration.ofSeconds(5), false, Duration.ofSeconds(5));
             app.startTracking();
             app.drain();
             assertThat(app.get(store, DAY, 2).slots().getFirst().availableTableCount()).isEqualTo(1);

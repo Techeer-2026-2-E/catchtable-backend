@@ -85,6 +85,9 @@ public class AvailabilityCache {
     private volatile Instant localCurrentAt;
     private final java.util.Set<Query> refreshing=ConcurrentHashMap.newKeySet();
     private final java.util.concurrent.Executor refresher=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+    // After this app replaces the namespace (every Redis value is gone), cache misses also take a DB permit for this long.
+    private final Duration recoveryGuard;
+    private volatile Instant recoveringUntil;
     private volatile boolean tracking;
     private UUID connectionGeneration;
     private final ConcurrentHashMap<Flight,CompletableFuture<AvailabilityResponse>> flights=new ConcurrentHashMap<>();
@@ -98,11 +101,17 @@ public class AvailabilityCache {
             DataSource pool,
             @Value("${availability.cache.local-first.enabled:false}") boolean localFirst,
             @Value("${availability.cache.stale-on-outage.enabled:false}") boolean staleOnOutage,
-            @Value("${availability.cache.stale-on-outage.max-stale:5s}") Duration maxStale) {
+            @Value("${availability.cache.stale-on-outage.max-stale:5s}") Duration maxStale,
+            @Value("${availability.cache.recovery-guard.enabled:false}") boolean recoveryGuardEnabled,
+            @Value("${availability.cache.recovery-guard.duration:5s}") Duration recoveryGuard) {
         // Only the local-first feed removes invalidated copies, so without it an expired copy could be a deleted one.
         if(staleOnOutage && !localFirst) throw new IllegalArgumentException("stale-on-outage requires availability.cache.local-first.enabled");
         if(maxStale.isNegative()) throw new IllegalArgumentException("Stale window must not be negative");
         this.staleFor=staleOnOutage ? maxStale : Duration.ZERO;
+        if(recoveryGuard.isNegative()) throw new IllegalArgumentException("Recovery guard must not be negative");
+        this.recoveryGuard=recoveryGuardEnabled ? recoveryGuard : Duration.ZERO;
+        if(recoveryGuardEnabled) io.micrometer.core.instrument.Gauge.builder("availability.cache.recovery.active",this,c->c.recovering() ? 1 : 0)
+                .description("1 while cache misses on this app need a DB permit after a namespace replacement").register(metrics);
         if(permits<0) throw new IllegalArgumentException("Cache bypass permits must be 0 (derive from the pool) or positive");
         if(bypassWait.isNegative()) throw new IllegalArgumentException("Cache bypass wait must not be negative");
         this.redis=redis;this.source=source;this.json=json;this.db=db;this.metrics=metrics;this.clock=clock;
@@ -144,6 +153,7 @@ public class AvailabilityCache {
         if(!session.generation().equals(connectionGeneration)) {
             session.commands().set(prefix+"namespace",UUID.randomUUID().toString());
             connectionGeneration=session.generation();
+            if(!recoveryGuard.isZero()) recoveringUntil=clock.instant().plus(recoveryGuard);
         }
     }
 
@@ -241,13 +251,19 @@ public class AvailabilityCache {
         boolean permit=false;
         try {
             AvailabilityResponse value;
-            if(key==null) {
+            // The same permits as the outage path: both draw on one read pool, so one count keeps it below its size.
+            boolean guarded=key!=null && recovering();
+            if(key==null || guarded) {
                 try {
                     permit=bypass.tryAcquire(bypassWait.toNanos(),TimeUnit.NANOSECONDS);
                 } catch(InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
+                if(guarded) metrics.counter("availability.cache.recovery.limited",
+                        "outcome",permit ? "permitted" : "rejected").increment();
                 if(!permit) throw busy(background);
+            }
+            if(key==null) {
                 metrics.counter("availability.cache.bypass").increment();
                 var day=AvailabilityReadPool.read(()->source.cacheableDay(query.store(),query.date(),query.party(),clock.instant()));
                 value=day.response();
@@ -286,6 +302,11 @@ public class AvailabilityCache {
             if(permit) bypass.release();
             flights.remove(flight,result);
         }
+    }
+
+    boolean recovering() {
+        Instant until=recoveringUntil;
+        return until!=null && clock.instant().isBefore(until);
     }
 
     private Local fresh(Query query) {
