@@ -1,0 +1,22 @@
+# 앞단 부하분산. 라운드로빈, SSE를 위해 버퍼링을 끄고 읽기 제한을 길게 둔다.
+worker_processes 1;
+events { worker_connections 30000; }
+http {
+  access_log off;
+  upstream apps {
+#SERVERS#
+    keepalive 256;
+  }
+  server {
+    listen 80 backlog=8192;
+    location / {
+      proxy_pass http://apps;
+      proxy_http_version 1.1;
+      proxy_set_header Connection "";
+      proxy_set_header Host $host;
+      proxy_buffering off;
+      proxy_read_timeout 3600s;
+      proxy_next_upstream off;
+    }
+  }
+}
