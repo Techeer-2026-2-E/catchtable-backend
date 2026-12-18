@@ -68,6 +68,7 @@ services:
       WAITING_INTAKE_BATCH_ENABLED: "true"
       WAITING_INTAKE_ASYNC_ENABLED: "true"
       # 번호 발급 묶음 크기와 묶음 INSERT. 기본은 기존 동작(16건, 건별 저장). 측정 때 .env로 바꾼다.
+      # 켤 때(WAITING_DISPATCH_BULK_ENABLED=true) 권장 WAITING_DISPATCH_QUANTUM=256 (work-log/2026-12-18-waiting-bulk-dispatch.md).
       WAITING_DISPATCH_QUANTUM: ${WAITING_DISPATCH_QUANTUM:-16}
       WAITING_DISPATCH_BULK_ENABLED: ${WAITING_DISPATCH_BULK_ENABLED:-false}
       # 대기표(202)를 받은 고객에게 번호 발급 고객 알림 WAITING_REGISTERED(SSE·알림함·웹 푸시). 기본 끔.
