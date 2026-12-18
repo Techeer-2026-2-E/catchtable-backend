@@ -91,7 +91,7 @@ Redis 연결 장애 시 health는 HTTP 200과 `DEGRADED`를 반환한다. Redis 
 
 로컬에서는 [Grafana 대시보드](http://localhost:3000/d/catchtable-backend)에서 기본 관리자 계정으로 로그인한다. EC2에서는 PC에서 `ssh -i 키.pem -N -L 3000:127.0.0.1:3000 ubuntu@<EC2 주소>`로 연결한 후 같은 주소를 연다. Grafana는 루프백에 바인딩되고 Prometheus와 관리 포트는 Compose 내부에서 접근한다. Grafana 포트를 바꾸려면 `GRAFANA_PORT`를 설정한다.
 
-[대시보드 JSON](monitoring/grafana/dashboards/)과 [데이터 소스](monitoring/grafana/provisioning/datasources/prometheus.yml)는 시작 시 자동으로 등록된다. 대시보드는 서비스(`backend.json`: API·기능별), JVM, 인프라, PostgreSQL, Redis 5개이며 핵심 패널만 둔다. 화면에서 고친 내용은 저장되지 않으므로 Export한 JSON으로 파일을 바꾼다. API 그래프는 SSE 구독을 제외한 완료 요청을 집계한다. 요청이 없는 구간의 p95와 오류율, 아직 한 번도 발생하지 않은 기능별 카운터는 비어 있을 수 있다. Grafana와 Prometheus 데이터는 실행 환경별 Docker 볼륨에 보관된다.
+[대시보드 JSON](monitoring/grafana/dashboards/)과 [데이터 소스](monitoring/grafana/provisioning/datasources/prometheus.yml)는 시작 시 자동으로 등록된다. 대시보드는 서비스(`backend.json`: API·기능별), JVM, 인프라, PostgreSQL, Redis 5개이며 핵심 패널만 둔다. 화면에서 고친 내용은 저장되지 않으므로 Export한 JSON으로 파일을 바꾼다. API 그래프는 SSE 구독을 제외한 완료 요청을 집계한다. 서비스 대시보드의 Notification 행은 알림 작업 적체·결과·전송 지연을 보여 준다(지표 정의는 [알림 작업 지표 기록](../work-log/2026-12-18-notification-job-metrics.md)). 요청이 없는 구간의 p95와 오류율, 아직 한 번도 발생하지 않은 기능별 카운터는 비어 있을 수 있다. Grafana와 Prometheus 데이터는 실행 환경별 Docker 볼륨에 보관된다.
 
 서버·PostgreSQL·Redis 지표는 `node-exporter`, `postgres-exporter`(앱과 같은 DB 계정), `redis-exporter`가 수집한다. Docker Desktop에서 서버 지표는 Mac이 아니라 Docker의 Linux VM 값이다. 수집 대상 4개가 모두 `up`인지 아래 명령으로 확인한다.
 

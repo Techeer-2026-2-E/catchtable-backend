@@ -8,6 +8,8 @@ import com.catchtable.notification.repository.NotificationJobRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -25,6 +27,8 @@ public class NotificationJobProcessor {
 
     private final NotificationJobRepository repository;
     private final Clock clock;
+    private final NotificationJobMetrics metrics;
+    private final NotificationCluster cluster;
 
     // 가져갈 작업을 잠그고 PROCESSING으로 바꾼 뒤 커밋. 반환된 작업만 보내면 된다
     @Transactional
@@ -33,16 +37,20 @@ public class NotificationJobProcessor {
         List<String> kindNames = kinds.stream().map(Enum::name).toList();
         List<NotificationJob> claimed = new ArrayList<>();
 
-        List<NotificationJob> candidates = repository.lockClaimable(kindNames, now, limit);
+        List<NotificationJob> candidates = cluster.enabled()
+                ? repository.lockClaimableRouted(kindNames, now, limit, cluster.instanceId())
+                : repository.lockClaimable(kindNames, now, limit);
         for (NotificationJob job : candidates) {
             // 멈췄던 REFRESH·QUEUE인데 같은 매장에 새 PENDING이 있으면, 그쪽이 최신 상태를 보낸다
             if (job.getStatus() == NotificationJobStatus.PROCESSING && hasNewerPending(job)) {
                 job.merge(now);
+                recordAfterCommit(job);
                 continue;
             }
             job.claim(now, lease);
             if (job.hasExceededAttempts(maxAttempts)) {
                 job.fail(now);
+                recordAfterCommit(job);
                 continue;
             }
             claimed.add(job);
@@ -60,14 +68,20 @@ public class NotificationJobProcessor {
     @Transactional
     public void complete(Long jobId, int attempt, NotificationJobResult result) {
         repository.findByIdAndAttemptCountAndStatus(jobId, attempt, NotificationJobStatus.PROCESSING)
-                .ifPresent(job -> job.complete(result, OffsetDateTime.now(clock)));
+                .ifPresent(job -> {
+                    job.complete(result, OffsetDateTime.now(clock));
+                    recordAfterCommit(job);
+                });
     }
 
     // REFRESH·QUEUE 결과 기록
     @Transactional
     public void completeFanout(Long jobId, int attempt, int recipients, int sentCount) {
         repository.findByIdAndAttemptCountAndStatus(jobId, attempt, NotificationJobStatus.PROCESSING)
-                .ifPresent(job -> job.completeFanout(recipients, sentCount, OffsetDateTime.now(clock)));
+                .ifPresent(job -> {
+                    job.completeFanout(recipients, sentCount, OffsetDateTime.now(clock));
+                    recordAfterCommit(job);
+                });
     }
 
     // 끝난 지 오래된 작업 삭제
@@ -76,12 +90,22 @@ public class NotificationJobProcessor {
         return repository.deleteFinishedBefore(threshold);
     }
 
+    // 롤백된 결과는 세지 않는다
+    private void recordAfterCommit(NotificationJob job) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                metrics.finished(job);
+            }
+        });
+    }
+
     private boolean hasNewerPending(NotificationJob job) {
         return switch (job.getKind()) {
-            case REFRESH -> repository.existsByKindAndStoreIdAndStatus(
-                    NotificationJobKind.REFRESH, job.getStoreId(), NotificationJobStatus.PENDING);
-            case QUEUE -> repository.existsByKindAndStoreIdAndWaitingDateAndStatus(
-                    NotificationJobKind.QUEUE, job.getStoreId(), job.getWaitingDate(),
+            case REFRESH -> repository.existsByKindAndStoreIdAndInstanceIdAndStatus(
+                    NotificationJobKind.REFRESH, job.getStoreId(), job.getInstanceId(), NotificationJobStatus.PENDING);
+            case QUEUE -> repository.existsByKindAndStoreIdAndWaitingDateAndInstanceIdAndStatus(
+                    NotificationJobKind.QUEUE, job.getStoreId(), job.getWaitingDate(), job.getInstanceId(),
                     NotificationJobStatus.PENDING);
             case NOTIFY, PUSH -> false;
         };

@@ -67,6 +67,17 @@ services:
       WAITING_DISPATCH_URI: redis://redis:6379/1
       WAITING_INTAKE_BATCH_ENABLED: "true"
       WAITING_INTAKE_ASYNC_ENABLED: "true"
+      # 번호 발급 묶음 크기와 묶음 INSERT. 기본은 기존 동작(16건, 건별 저장). 측정 때 .env로 바꾼다.
+      WAITING_DISPATCH_QUANTUM: ${WAITING_DISPATCH_QUANTUM:-16}
+      WAITING_DISPATCH_BULK_ENABLED: ${WAITING_DISPATCH_BULK_ENABLED:-false}
+      # 알림 앱 간 전달. 앱을 여러 대 띄울 때 켠다. 켜면 앱마다 LISTEN 전용 DB 연결 1개가 Hikari 풀 밖에 더 생긴다
+      # (work-log/2026-12-18-notification-cluster.md). 끄면 앱 메모리 연결만 쓴다.
+      NOTIFICATION_CLUSTER_ENABLED: ${NOTIFICATION_CLUSTER_ENABLED:-false}
+      # 시간 기준 접수 한도. 켜면 예상 대기(미발급 / 최근 발급 속도)가 MAX_WAIT를 넘는 신규 접수를 429로 막는다.
+      # 기본은 기존 고정 건수 한도만이다.
+      WAITING_INTAKE_TIME_LIMIT_ENABLED: ${WAITING_INTAKE_TIME_LIMIT_ENABLED:-false}
+      WAITING_INTAKE_TIME_LIMIT_MAX_WAIT: ${WAITING_INTAKE_TIME_LIMIT_MAX_WAIT:-60s}
+      WAITING_INTAKE_TIME_LIMIT_MAX_RETRY_AFTER: ${WAITING_INTAKE_TIME_LIMIT_MAX_RETRY_AFTER:-10s}
       # 예약 가능 조회 캐시. 최대 2초 전 값을 줄 수 있다. Redis가 끊기면 DB로 계산한다. 끄려면 .env에 false.
       AVAILABILITY_CACHE_ENABLED: ${AVAILABILITY_CACHE_ENABLED:-true}
       AVAILABILITY_CACHE_URI: redis://redis:6379/0
