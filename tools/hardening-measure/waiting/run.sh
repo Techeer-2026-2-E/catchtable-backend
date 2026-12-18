@@ -44,6 +44,17 @@ echo "notify_drain_end=$(date +%s)" >> "$out/meta.txt"
 psqlc cth_run -c "COPY (SELECT kind, coalesce(event_type,'') AS event_type, status, coalesce(result,'') AS result, count(*) AS n,
     round(extract(epoch FROM max(finished_at)-min(created_at))::numeric,3) AS span_s
   FROM notification_job GROUP BY 1,2,3,4 ORDER BY 1,2,3,4) TO STDOUT WITH CSV HEADER" > "$out/notify-jobs.csv"
+# 멈춤 진단용: 끝에 남은 DB 세션(트랜잭션 나이, 대기 이벤트, 쿼리 앞부분)과 앱 스레드 덤프(SIGQUIT → 표준 출력)
+psqlc cth_run -c "COPY (SELECT application_name, state, wait_event_type, wait_event, round(extract(epoch FROM now()-xact_start)::numeric,1) AS xact_age_s,
+    left(regexp_replace(query, '\s+', ' ', 'g'), 160) AS query FROM pg_stat_activity WHERE datname='cth_run' ORDER BY xact_start NULLS LAST)
+  TO STDOUT WITH CSV HEADER" > "$out/pg-activity-end.csv" || true
+stuck=$(psqlc cth_run -c "SELECT count(*) FROM waiting_receipt WHERE status IN ('PENDING','PROCESSING')")
+pooled=$(for i in $(seq 1 "$n"); do docker logs cth-app-$i 2>&1 | grep -c "Connection is not available"; done | paste -sd+ - | bc)
+if [ "$stuck" != 0 ] || [ "${pooled:-0}" != 0 ]; then # 접수표가 남았거나 풀이 고갈됐으면 스레드 덤프 3번(3초 간격)
+  echo "stuck_receipts=$stuck pool_timeouts=$pooled" >> "$out/meta.txt"
+  for k in 1 2 3; do for i in $(seq 1 "$n"); do docker kill -s QUIT cth-app-$i >/dev/null 2>&1; done; sleep 3; done
+  for i in $(seq 1 "$n"); do docker logs --since 15s cth-app-$i > "$out/app-$i.threads.log" 2>&1 || true; done
+fi
 pg_sampler_stop
 psqlc cth_run -c "COPY (SELECT r.store_id, r.member_id, r.receipt_id, r.intake_sequence, r.status,
     extract(epoch FROM r.accepted_at) AS accepted_epoch, w.id AS waiting_id, w.wait_number, extract(epoch FROM w.created_at) AS issued_epoch
