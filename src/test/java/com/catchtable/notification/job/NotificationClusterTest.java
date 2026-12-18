@@ -171,6 +171,36 @@ class NotificationClusterTest {
         assertThat(contextSender.sendNotify(claimed, () -> {})).isEqualTo(NotificationJobResult.NO_CONNECTION);
     }
 
+    // 3앱 측정 반영: 다른 앱 연결 여부는 가져가기 TX에서 묶음당 한 번 확인한다.
+    // 그 회원만 넘기고, 어디에도 연결이 없는 회원은 전송 때 DB를 보지 않고 NO_CONNECTION으로 끝낸다
+    @Test
+    void onlyMembersConnectedElsewhereAreHandedOffAndTheRestEndWithoutADbLookup() {
+        Long nowhere = new PaymentTestData(jdbc).member("CUSTOMER");
+        try {
+            appA.register(member);
+            long elsewhereId = enqueueNotify(member);
+            long nowhereId = enqueueNotify(nowhere);
+            var claimed = claim(processor(appB), NOTIFY);
+            var toA = claimed.stream().filter(j -> j.getId() == elsewhereId).findFirst().orElseThrow();
+            var toNobody = claimed.stream().filter(j -> j.getId() == nowhereId).findFirst().orElseThrow();
+
+            var cluster = mock(NotificationCluster.class);
+            var writer = new SseConnectionWriter(connectionsB, Duration.ofSeconds(1), 4);
+            stops.add(writer::close);
+            var senderB = new NotificationJobSender(connectionsB,
+                    mock(com.catchtable.notification.service.NotificationSettingService.class, invocation -> true),
+                    mock(NotificationJobTargetQuery.class), new com.fasterxml.jackson.databind.ObjectMapper(),
+                    Clock.systemDefaultZone(), writer, cluster);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> senderB.sendNotify(toA, () -> {}))
+                    .isInstanceOf(NotificationJobSender.HandOff.class);
+            assertThat(senderB.sendNotify(toNobody, () -> {})).isEqualTo(NotificationJobResult.NO_CONNECTION);
+            verifyNoInteractions(cluster);
+        } finally {
+            jdbc.update("DELETE FROM notification_job WHERE member_id = ?", nowhere);
+            jdbc.update("DELETE FROM member WHERE id = ?", nowhere);
+        }
+    }
+
     @Test
     void registrationsOfADeadAppExpire() {
         appA.register(member);
@@ -297,10 +327,14 @@ class NotificationClusterTest {
     }
 
     private long enqueueNotify() {
-        jobs.insertNotifyIfAbsent("cluster-" + suffix + ":" + member, member, "RESERVATION_CANCELED", 1L, null,
+        return enqueueNotify(member);
+    }
+
+    private long enqueueNotify(Long recipient) {
+        jobs.insertNotifyIfAbsent("cluster-" + suffix + ":" + recipient, recipient, "RESERVATION_CANCELED", 1L, null,
                 "{\"eventId\":\"cluster-" + suffix + "\"}", OffsetDateTime.now());
         return jdbc.queryForObject("SELECT id FROM notification_job WHERE member_id = ? AND kind = 'NOTIFY'",
-                Long.class, member);
+                Long.class, recipient);
     }
 
     // 실제 앱처럼 claim·결과 기록이 각각 TX 하나에서 돈다

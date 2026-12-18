@@ -93,6 +93,10 @@ public class NotificationJob {
     @Column(name = "finished_at")
     private OffsetDateTime finishedAt;
 
+    // N1: 가져가기 TX에서 이 회원이 살아 있는 다른 앱에 연결돼 있었는지 (저장하지 않음)
+    @Transient
+    private boolean connectedElsewhere;
+
     private NotificationJob(NotificationJobKind kind, String jobKey, Long memberId, Long storeId,
                             LocalDate waitingDate, NotificationType eventType, Long targetId,
                             Integer callCount, String payload, OffsetDateTime now) {
@@ -165,6 +169,10 @@ public class NotificationJob {
         this.attemptCount++;
         this.startedAt = now;
         this.leaseUntil = now.plus(lease);
+    }
+
+    public void markConnectedElsewhere() {
+        this.connectedElsewhere = true;
     }
 
     public boolean isClaimable(OffsetDateTime now) {
