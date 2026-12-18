@@ -54,13 +54,16 @@ class WaitingIntakeLimitTest {
     void withoutARecentRateOnlyTheFixedCapacityApplies() {
         var limits = limit(true);
         day(1000, 500, 0, null);
-        limits.refresh();
+        limits.refresh(); // just started: one sample
         clock.advance(500);
-        day(1000, 500, 5, null);
+        day(1000, 500, 0, null);
         limits.refresh(); // under one second of samples
+        clock.advance(5_000);
+        day(1000, 500, 0, null);
+        limits.refresh(); // nothing drained yet, but the history is shorter than a window (not a stall)
         clock.advance(20_000);
-        day(1000, 500, 5, null);
-        limits.refresh(); // nothing drained in the window
+        day(1000, 0, 0, null);
+        limits.refresh(); // idle lane: nothing waits, nothing drains
         verify(repo, never()).setTimeLimit(anyLong(), any(), any());
         assertThat(limits.rejection(STORE, DAY, () -> true)).isNotInstanceOf(WaitingIntakeLimit.Full.class);
         assertThat(meters.get("waiting.intake.expected.wait.seconds").gauge().value()).isZero();
@@ -107,7 +110,7 @@ class WaitingIntakeLimitTest {
     }
 
     @Test
-    void whenDrainStopsTheBoundIsRemoved() {
+    void whenIssuingStopsForAWholeWindowNewIntakeIsBlockedUntilItDrainsAgain() {
         var limits = limit(true);
         day(1000, 500, 0, null);
         limits.refresh();
@@ -115,10 +118,24 @@ class WaitingIntakeLimitTest {
         day(1000, 500, 20, null);
         limits.refresh();
         verify(repo).setTimeLimit(STORE, DAY, 600);
-        clock.advance(11_000);
-        day(1000, 500, 20, 600); // the 20 drained are now outside the 10 second window
+        clock.advance(9_000);
+        day(1000, 500, 20, 600); // 9 seconds without a drain: not a whole window yet, keep the rate bound
         limits.refresh();
-        verify(repo).setTimeLimit(STORE, DAY, null);
+        verify(repo).setTimeLimit(STORE, DAY, 600);
+        clock.advance(2_000);
+        day(1000, 500, 20, 600); // 11 seconds without a drain: stalled, bound = backlog (no room)
+        limits.refresh();
+        verify(repo).setTimeLimit(STORE, DAY, 500);
+        assertThat(meters.get("waiting.intake.stalled.lanes").gauge().value()).isOne();
+        var full = (WaitingIntakeLimit.Full) limits.rejection(STORE, DAY, () -> false);
+        assertThat(full.getRetryAfterSeconds()).isEqualTo(10); // no rate to predict, so the maximum
+        assertThat(rejected("time")).isOne();
+
+        clock.advance(1_000);
+        day(1000, 490, 30, 500); // the worker is back: 10 drained over the 12 seconds kept -> 0.83 per second
+        limits.refresh();
+        verify(repo).setTimeLimit(STORE, DAY, 50);
+        assertThat(meters.get("waiting.intake.stalled.lanes").gauge().value()).isZero();
     }
 
     @Test
