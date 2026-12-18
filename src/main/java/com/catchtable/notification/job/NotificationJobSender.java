@@ -64,8 +64,9 @@ public class NotificationJobSender {
         var outcome = sendToMember(job.getKind(), job.getMemberId(), body.get("eventId").asText(),
                 job.getEventType().name(), body, checkClaim);
         requireDeliveryOutcome(outcome == SseConnectionWriter.Outcome.RETRY);
-        if (outcome == SseConnectionWriter.Outcome.CLOSED && cluster.connectedElsewhere(job.getMemberId())) {
-            // N1: 회원이 다른 앱으로 옮겼다. NO_CONNECTION으로 끝내지 않고 그 앱이 가져가게 넘긴다 (검토 M1)
+        if (outcome == SseConnectionWriter.Outcome.CLOSED && job.isConnectedElsewhere()) {
+            // N1: 회원이 다른 앱으로 옮겼다. NO_CONNECTION으로 끝내지 않고 그 앱이 가져가게 넘긴다 (검토 M1).
+            // 가져가기 TX에서 확인한 값이라, 가져간 뒤 전송 전에 옮긴 회원은 놓친다(재조회·N2 재전송이 메움)
             throw new HandOff();
         }
         return outcome == SseConnectionWriter.Outcome.SENT ? NotificationJobResult.SENT : NotificationJobResult.NO_CONNECTION;

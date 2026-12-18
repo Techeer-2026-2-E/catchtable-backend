@@ -137,13 +137,13 @@ public class NotificationCluster {
         jdbc.update("delete from notification_connection where member_id = ? and instance_id = ?", memberId, instanceId);
     }
 
-    // 이 앱에는 연결이 없는데 살아 있는 다른 앱에 연결 행이 있는지 (그 앱에 작업을 넘긴다)
-    public boolean connectedElsewhere(Long memberId) {
-        if (!enabled) return false;
-        return Boolean.TRUE.equals(jdbc.queryForObject(
-                "select exists (select 1 from notification_connection where member_id = ? and instance_id <> ?"
-                        + " and seen_at > now() - make_interval(secs => ?))",
-                Boolean.class, memberId, instanceId, EXPIRY_SECONDS));
+    // 주어진 회원 중 살아 있는 다른 앱에 연결 행이 있는 회원 (그 앱에 작업을 넘긴다). 가져가기 묶음당 한 번
+    public Set<Long> connectedElsewhere(Collection<Long> memberIds) {
+        if (!enabled || memberIds.isEmpty()) return Set.of();
+        return Set.copyOf(jdbc.queryForList(
+                "select distinct member_id from notification_connection where member_id = any(?::bigint[])"
+                        + " and instance_id <> ? and seen_at > now() - make_interval(secs => ?)",
+                Long.class, memberIds.toArray(Long[]::new), instanceId, EXPIRY_SECONDS));
     }
 
     public String instanceId() {
