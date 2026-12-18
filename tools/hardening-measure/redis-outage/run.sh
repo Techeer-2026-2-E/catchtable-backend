@@ -48,7 +48,8 @@ for i in $(seq 1 "$n"); do
   for m in availability.cache.hit availability.cache.compute availability.cache.bypass availability.cache.busy availability.cache.join availability.cache.local.hit; do
     printf '%s %s %s\n' "$i" "$m" "$(actuator "$i" /actuator/metrics/$m | python3 -c 'import sys,json;print(json.load(sys.stdin)["measurements"][0]["value"])' 2>/dev/null || echo 0)"
   done
-  docker logs cth-app-$i 2>&1 | grep -E "ERROR|WARN" | tail -300 > "$out/app-$i.err.log" || true
+  docker logs cth-app-$i 2>&1 | grep -E "ERROR|WARN|OutOfMemory|Terminating" | tail -300 > "$out/app-$i.err.log" || true
+  docker inspect -f "cth-app-$i running={{.State.Running}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}" cth-app-$i >> "$out/apps-state.txt" 2>&1 || true
 done > "$out/counters.txt"
 pg_sampler_stop
 apps_down

@@ -94,7 +94,11 @@ type wrec struct {
 	WaitNumber  int     `json:"waitNumber,omitempty"`
 	Number      float64 `json:"number,omitempty"` // 번호를 처음 확인한 시각
 	SSE         bool    `json:"sse,omitempty"`
-	EventAt     float64 `json:"eventAt,omitempty"` // 번호 발급 SSE 이벤트를 처음 받은 시각
+	SSEConnect  int64   `json:"sseConnect,omitempty"` // connect 이벤트 수(접속 성공)
+	SSEFail     int64   `json:"sseFail,omitempty"`    // 구독 연결 실패
+	SSEClosed   int64   `json:"sseClosed,omitempty"`  // 번호 확인 전에 끊긴 수
+	SSEEvents   int64   `json:"sseEvents,omitempty"`  // connect 외 이벤트 수
+	EventAt     float64 `json:"eventAt,omitempty"`    // 번호 발급 SSE 이벤트를 처음 받은 시각
 	Polls       int     `json:"polls"`
 	PollErrors  int     `json:"pollErrors"`
 	FinalStatus string  `json:"finalStatus,omitempty"`
@@ -127,6 +131,7 @@ func waitingUser(c *http.Client, base string, store, member int64, sched time.Du
 	defer wg.Done()
 	var notified chan struct{}
 	var sseAt float64
+	var sseConnect, sseFail, sseClosed, sseEvents int64 // 구독 연결 상태(콜백은 다른 고루틴)
 	if so.on {
 		notified = make(chan struct{}, 1)
 		stop := make(chan struct{})
@@ -136,6 +141,18 @@ func waitingUser(c *http.Client, base string, store, member int64, sched time.Du
 		sw.Add(1)
 		time.Sleep(time.Until(t0.Add(sched - 2*time.Second)))
 		go subscribe(so.sc, base, member, 0, 0, stop, &dummy, &sw, func(name, id string) {
+			switch name {
+			case "connect":
+				atomic.AddInt64(&sseConnect, 1)
+			case "@connect-failed":
+				atomic.AddInt64(&sseFail, 1)
+				return
+			case "@closed":
+				atomic.AddInt64(&sseClosed, 1)
+				return
+			default:
+				atomic.AddInt64(&sseEvents, 1)
+			}
 			if so.ack {
 				sendAck(c, base, member, name, id)
 			}
@@ -193,6 +210,7 @@ func waitingUser(c *http.Client, base string, store, member int64, sched time.Du
 		}
 	}
 	r.EventAt = sseAt
+	r.SSEConnect, r.SSEFail, r.SSEClosed, r.SSEEvents = atomic.LoadInt64(&sseConnect), atomic.LoadInt64(&sseFail), atomic.LoadInt64(&sseClosed), atomic.LoadInt64(&sseEvents)
 	emit(r)
 }
 
@@ -220,6 +238,7 @@ func waitingMain(args []string) {
 	pollMax := fs.Duration("poll-max", 240*time.Second, "")
 	outPath := fs.String("out", "waiting.jsonl", "")
 	sse := fs.Bool("sse", false, "고객이 알림을 구독하고 번호 발급 이벤트로 재조회한다(W1)")
+	sseRatio := fs.Float64("sse-ratio", 1, "폭주 매장 고객 중 구독하는 비율(앞에서부터 100명마다 비율만큼)")
 	ack := fs.Bool("ack", false, "알림 수신 확인을 보낸다(N3)")
 	event := fs.String("event", "WAITING_REGISTERED", "번호 발급 이벤트 이름")
 	_ = fs.Parse(args)
@@ -231,13 +250,15 @@ func waitingMain(args []string) {
 	var wg sync.WaitGroup
 	for i := 0; i < *users; i++ {
 		wg.Add(1)
-		go waitingUser(c, *base, *store, *members+int64(i), time.Duration(int64(*window)*int64(i)/int64(*users)), *pollMax, &wg, so)
+		su := so
+		su.on = *sse && float64(i%100) < *sseRatio*100 // 결정적으로 고른다(20%면 i%100 < 20)
+		go waitingUser(c, *base, *store, *members+int64(i), time.Duration(int64(*window)*int64(i)/int64(*users)), *pollMax, &wg, su)
 	}
 	if *bgRate > 0 {
 		n := int(((*lead + *window + *after).Seconds()) * *bgRate)
 		for i := 0; i < n; i++ {
 			wg.Add(1)
-			go waitingUser(c, *base, *bgStore, *bgMembers+int64(i), -*lead+time.Duration(float64(i)/(*bgRate)*float64(time.Second)), *pollMax, &wg, so)
+			go waitingUser(c, *base, *bgStore, *bgMembers+int64(i), -*lead+time.Duration(float64(i)/(*bgRate)*float64(time.Second)), *pollMax, &wg, sseOpts{})
 		}
 	}
 	wg.Wait()
@@ -292,6 +313,9 @@ func subscribe(c *http.Client, base string, member int64, churnMin, churnMax tim
 				resp.Body.Close()
 			}
 			emit(e)
+			if onEvent != nil {
+				onEvent("@connect-failed", "")
+			}
 		} else {
 			go func() {
 				select {
@@ -331,6 +355,13 @@ func subscribe(c *http.Client, base string, member int64, churnMin, churnMax tim
 			close(done)
 			if record {
 				emit(ev{K: "close", Member: member, Conn: conn, At: ms()})
+			}
+			select {
+			case <-stop:
+			default:
+				if onEvent != nil {
+					onEvent("@closed", "") // 클라이언트가 끊기 전에 서버·연결이 끊음
+				}
 			}
 		}
 		select {
