@@ -74,12 +74,22 @@ def prom(q, at):
         return f'error: {e}'
 
 
+def prom_by(q, at):  # 풀(pool 라벨)마다 값
+    try:
+        u = PROM + '?' + urllib.parse.urlencode({'query': q, 'time': at})
+        return {x['metric'].get('pool', '-'): round(float(x['value'][1]), 2) for x in json.load(urllib.request.urlopen(u, timeout=5))['data']['result']}
+    except Exception as e:
+        return f'error: {e}'
+
+
+run_id = next((l.split('=', 1)[1] for l in open(f'{out}/meta.txt').read().split('\n') if l.startswith('run_id=')), '')
 summary['prom'] = {}
 for ph, (a, b) in windows.items():
     w = f'{max(1, int(b - a))}s'
     c = lambda m: prom(f'sum(increase({m}{{job="catchtable-backend"}}[{w}]))', b)
     m = {k: c(f'availability_cache_{k}_total') for k in ('hit', 'compute', 'bypass', 'busy', 'join', 'local_hit')}
     m['hikari_active_max'] = prom(f'max_over_time(sum(hikaricp_connections_active{{job="catchtable-backend"}})[{w}:1s])', b)
+    m['hikari_active_max_by_pool'] = prom_by(f'max_over_time((sum by (pool) (hikaricp_connections_active{{job="catchtable-backend",run="{run_id}"}}))[{w}:1s])', b)
     m['hikari_pending_max'] = prom(f'max_over_time(sum(hikaricp_connections_pending{{job="catchtable-backend"}})[{w}:1s])', b)
     reqs = summary.get(ph, {}).get('requests')
     if reqs and isinstance(m['local_hit'], float): m['local_hit_ratio'] = round(m['local_hit'] / reqs, 4)

@@ -25,6 +25,24 @@ CUSTOM = {
         'sum(increase(waiting_dispatch_batch_fallback_total{job="catchtable-backend"}[$__rate_interval]))',
         'sum(increase(waiting_dispatch_retry_total{job="catchtable-backend"}[$__rate_interval]))'], ['fallback', 'retry']),
 }
+# 발표용(SLIDE=1): 밝은 테마, 한글 제목과 범례, panels-slide/에 저장. 이름에 가운데 점을 쓰지 않는다.
+SLIDE = os.environ.get('SLIDE') == '1'
+SLIDE_TITLE = {
+    ('backend', 2): 'API 요청 수 (초당)', ('backend', 3): 'API 응답 시간 p95, p99', ('backend', 4): '서버 오류 비율 (5xx)',
+    ('backend', 5): '클라이언트 오류 비율 (4xx, 409)', ('backend', 10): '예약 가능 조회 캐시 적중률',
+    ('backend', 11): '캐시 우회, 혼잡 거절, 로컬 응답 (초당)', ('backend', 13): '접수 대기 건수', ('backend', 14): '묶음당 접수 건수',
+    ('backend', 15): '발급 대체 경로와 Redis 사용 불가 (초당)', ('backend', 21): '가장 오래된 미처리 알림 작업 나이',
+    ('backend', 22): '미처리 알림 작업 수', ('backend', 23): '알림 전달 결과', ('backend', 24): '알림 생성부터 전송까지 p95, p99',
+    ('backend', 25): 'SSE 연결 수립 (초당)', ('jvm', 1): 'JVM CPU 사용률', ('jvm', 4): 'Tomcat 연결 수', ('jvm', 7): 'HikariCP 풀 사용률',
+    ('jvm', 8): 'HikariCP 대기 스레드와 평균 획득 시간', ('postgresql', 1): 'PostgreSQL 연결 수', ('postgresql', 2): 'PostgreSQL 초당 트랜잭션',
+    ('redis', 3): 'Redis 연결 클라이언트 수', ('custom', 'hikari-by-pool'): '풀별 HikariCP 사용 중 연결과 대기',
+    ('custom', 'dispatch-fallback-retry'): '번호 발급 대체 경로와 재시도',
+}
+SLIDE_LEGEND = {
+    ('backend', 11): ['우회 (DB 직접 계산)', '혼잡 거절', '로컬 응답'], ('backend', 15): ['대체 경로', 'Redis 사용 불가'],
+    ('backend', 21): ['{{lane}} 레인'], ('backend', 22): ['{{lane}} {{status}}'],
+    ('custom', 'hikari-by-pool'): ['사용 중 {{pool}}', '대기 {{pool}}'], ('custom', 'dispatch-fallback-retry'): ['대체 경로', '재시도'],
+}
 SRC = {'backend': 'backend.json', 'jvm': 'jvm.json', 'postgresql': 'postgresql.json', 'redis': 'redis.json'}
 
 
@@ -39,7 +57,7 @@ def call(method, path, body=None):
             time.sleep(2 * (attempt + 1))
 
 
-def build(topic):
+def build(topic, auto=None):
     panels = []
     for i, (src, pid, ymax) in enumerate(PANELS[topic]):
         if src == 'custom':
@@ -53,14 +71,53 @@ def build(topic):
             for tg in p.get('targets', []):
                 tg['expr'] = tg.get('expr', '').replace(f'job="{job}"', f'job="{job}",run="$run"')
         p['id'] = i + 1; p['gridPos'] = {'x': 0, 'y': i * 8, 'w': 24, 'h': 8}
-        p['title'] = f"{p['title']} [{src}#{pid}]"
+        if SLIDE:
+            p['title'] = SLIDE_TITLE.get((src, pid), p['title'])
+            if (src, pid) == ('backend', 23):  # 호출 알림(notify 레인)만, 결과별 두 줄
+                base = 'sum(rate(notification_job_results_total{job="catchtable-backend",run="$run",lane="notify",result="%s"}[$__rate_interval]))'
+                p['targets'] = [{'expr': base % 'SENT', 'legendFormat': '전달 성공', 'refId': 'A'},
+                                {'expr': base % 'NO_CONNECTION', 'legendFormat': '전달 실패 (연결 없음)', 'refId': 'B'}]
+            for tg, lg in zip(p.get('targets', []), SLIDE_LEGEND.get((src, pid), [])):
+                tg['legendFormat'] = lg
+        else:
+            p['title'] = f"{p['title']} [{src}#{pid}]"
         dflt = p.setdefault('fieldConfig', {}).setdefault('defaults', {})
         dflt['min'] = 0
+        if ymax is None and auto and auto.get(i) is not None: ymax = auto[i]
         if ymax is not None: dflt['max'] = ymax
         panels.append(p)
-    dash = {'uid': f'cth-{topic}', 'title': f'cth {topic}', 'panels': panels, 'schemaVersion': 39, 'timezone': 'Asia/Seoul',
+    dash = {'uid': f'cth-{topic}' + ('-slide' if SLIDE else ''), 'title': f'cth {topic}' + (' slide' if SLIDE else ''), 'panels': panels, 'schemaVersion': 39, 'timezone': 'Asia/Seoul',
             'templating': {'list': [{'name': 'run', 'type': 'textbox', 'query': ''}]}}
     call('POST', '/api/dashboards/db', {'dashboard': dash, 'overwrite': True})
+    return panels
+
+
+def same_axis(topic, runs, panels):
+    """비교할 회차 전체에서 패널마다 최대값을 구해 Y축 최대로 쓴다(전후 PNG가 같은 축)."""
+    a, b = WINDOW[topic]; out = {}
+    for i, p in enumerate(panels):
+        top = 0.0
+        for run in runs:
+            t = start_of(run, topic)
+            run_id = next(l.split('=', 1)[1] for l in open(f'{run}/meta.txt').read().split('\n') if l.startswith('run_id='))
+            for tg in p.get('targets', []):
+                expr = tg['expr'].replace('$run', run_id).replace('$__rate_interval', '4s').replace('$__interval', '1s')
+                q = urllib.parse.urlencode({'query': expr, 'start': t + a, 'end': t + b, 'step': 1})
+                try:
+                    res = json.load(urllib.request.urlopen(f'http://127.0.0.1:19090/api/v1/query_range?{q}', timeout=30))['data']['result']
+                except Exception:
+                    continue
+                for series in res:
+                    for _, v in series['values']:
+                        try:
+                            x = float(v)
+                        except ValueError:
+                            continue
+                        if x == x and x != float('inf'): top = max(top, x)
+        if top > 0:
+            mag = 10 ** (len(str(int(top * 1.1))) - 1)  # 보기 좋은 값으로 올림
+            out[i] = (int(top * 1.1 / mag) + 1) * mag if top * 1.1 >= 1 else round(top * 1.1, 3)
+    return out
 
 
 def start_of(run, topic):
@@ -73,13 +130,15 @@ def start_of(run, topic):
 def render(topic, run):
     t = start_of(run, topic); a, b = WINDOW[topic]
     run_id = next(l.split('=', 1)[1] for l in open(f'{run}/meta.txt').read().split('\n') if l.startswith('run_id='))
-    os.makedirs(f'{run}/panels', exist_ok=True)
+    pdir = f'{run}/panels-slide' if SLIDE else f'{run}/panels'
+    os.makedirs(pdir, exist_ok=True)
 
     def one(i, src, pid):
         q = urllib.parse.urlencode({'orgId': 1, 'panelId': i + 1, 'from': int((t + a) * 1000), 'to': int((t + b) * 1000),
-                                    'width': 1000, 'height': 360, 'tz': 'Asia/Seoul', 'var-run': run_id})
-        png = call('GET', f'/render/d-solo/cth-{topic}/x?{q}')
-        open(f'{run}/panels/{i + 1:02d}-{src}-{pid}.png', 'wb').write(png)
+                                    'width': 1000, 'height': 360, 'tz': 'Asia/Seoul', 'var-run': run_id,
+                                    'theme': 'light' if SLIDE else 'dark'})
+        png = call('GET', f'/render/d-solo/cth-{topic}' + ('-slide' if SLIDE else '') + f'/x?{q}')
+        open(f'{pdir}/{i + 1:02d}-{src}-{pid}.png', 'wb').write(png)
 
     with concurrent.futures.ThreadPoolExecutor(2) as ex:  # 렌더러가 패널 여러 개를 함께 그린다
         list(ex.map(lambda x: one(*x), [(i, src, pid) for i, (src, pid, _) in enumerate(PANELS[topic])]))
@@ -87,11 +146,16 @@ def render(topic, run):
 
 if __name__ == '__main__':
     topic = sys.argv[1]
-    build(topic)
-    redo = os.environ.get('REDO') == '1'  # 기본은 패널이 다 있는 회차를 건너뛴다(Y축을 바꿨으면 REDO=1)
+    panels = build(topic)
+    redo = os.environ.get('REDO') == '1'
+    if os.environ.get('SAME_AXIS') == '1':  # 넘긴 회차 전체를 같은 Y축으로 다시 그린다
+        axis = same_axis(topic, [r.rstrip('/') for r in sys.argv[2:]], panels)
+        build(topic, axis); redo = True
+        print('axis', {f'{i + 1:02d}': v for i, v in axis.items()}, flush=True)  # 기본은 패널이 다 있는 회차를 건너뛴다(Y축을 바꿨으면 REDO=1)
     for run in sys.argv[2:]:
         run = run.rstrip('/')
-        if not redo and len([f for f in os.listdir(f'{run}/panels') if f.endswith('.png')] if os.path.isdir(f'{run}/panels') else []) == len(PANELS[topic]):
+        pdir = f'{run}/panels-slide' if SLIDE else f'{run}/panels'
+        if not redo and len([f for f in os.listdir(pdir) if f.endswith('.png')] if os.path.isdir(pdir) else []) == len(PANELS[topic]):
             continue
         render(topic, run)
         print('rendered', run, flush=True)
