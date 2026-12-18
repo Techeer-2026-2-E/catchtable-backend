@@ -52,6 +52,8 @@ public class ReceiptRegistration {
         this.work=work;this.stores=stores;this.waitingRows=waitingRows;this.waitings=waitings;this.clock=clock;this.leaseMs=leaseMs;
     }
 
+    boolean notifiesQueued() { return notifyIssued; }
+
     @Transactional
     public Optional<Claim> claim(WaitingLane lane,UUID only) {
         return claimPrefix(lane,only,1);

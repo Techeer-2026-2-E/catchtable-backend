@@ -67,3 +67,9 @@
 - `feat/hardening`(8a81e83)과 N2(`고도화-알림` 5fe005a)를 이 브랜치에 합쳤다. `NotificationJobRecorder`에 W1의 `private static inboxKeyOf`와 N2의 `public static inboxKeyOf`가 겹쳐 컴파일이 깨졌다. 두 규칙은 같아(업무 이벤트 키, 없으면 발행 키 + ":" + 종류) N2 쪽만 남겼다. `deploy/docker-compose.yml` 충돌은 W3 시간 한도 줄과 N2 `NOTIFICATION_REPLAY_ENABLED` 줄을 모두 남겼다.
 - 묶음 경로의 "N2 연결 지점"을 채웠다. 알림함 묶음 INSERT의 `RETURNING event_key, id`로 받은 id가 있으면 `payloadOf(event, inboxId)`, 없으면(이미 있던 행이라 돌려받지 못함) 건별 경로와 같은 `payloadOf(event)`(재전송을 켜면 알림함에서 id를 조회, 없으면 UUID)를 쓴다. NOTIFY와 PUSH는 같은 본문이라 SSE id·본문 eventId·푸시 tag/eventId가 모두 알림함 id다. 재전송을 끄면 UUID 그대로다.
 - 검증: `NotificationBatchPushTest`(재전송 켬: 새 행은 RETURNING id, 이미 있던 행은 조회 id가 NOTIFY·PUSH eventId / 끔: UUID), `WaitingIssuedReplayTest`(재전송 켬 + W1 켬 + 묶음 발급 실제 DB: NOTIFY eventId = 알림함 id, `Last-Event-ID` 재전송으로 `id:{알림함 id}` `event:WAITING_REGISTERED`와 대기표 id·번호가 다시 옴, 상속한 W1 테스트 7건도 재전송 켠 상태로 통과).
+
+## 2026-12-18 후속: 201을 받은 고객에게 가던 알림 (검토 L3)
+
+- 문제: 즉시 경로(`WaitingDispatch.afterCommit`의 단건 claim)보다 워커가 먼저 그 대기표를 잡아 발급하면, 즉시 경로는 claim에 실패한 뒤 조회에서 발급됨을 보고 201을 줬다. 워커는 대기표 고객으로 보고 `WAITING_REGISTERED`도 보내므로 고객은 201과 알림을 둘 다 받았다(계약상 201은 알림 제외).
+- 판단: 간단히 막을 수 있어 막았다. 알림 스위치를 켠 서버에서는 즉시 경로가 **직접 발급했을 때만** 201(조회 결과)을 주고, 아니면 접수 때의 202 대기표를 그대로 준다. 이 고객은 알림(또는 재조회)으로 번호를 받는다. 알림 스위치를 끄면 이전처럼 조회 결과를 준다(끈 상태 = 기존).
+- 검증: `ImmediateDispatchNoticeTest`(알림 켬 + 워커 선발급 → 202 원래 대기표, 조회 안 함 / 알림 끔 → 조회 결과 / 직접 발급 → 조회 결과).

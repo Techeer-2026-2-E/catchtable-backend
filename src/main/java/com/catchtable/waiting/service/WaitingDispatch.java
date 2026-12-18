@@ -77,7 +77,10 @@ public class WaitingDispatch {
                 meters.counter("waiting.dispatch.redis.unavailable").increment();
             }
             var head=registration.claim(lane,r.receiptId());
-            if(head.isPresent()) registration.complete(head.get());
+            boolean issuedHere=head.isPresent() && registration.complete(head.get());
+            // With issued notices on, a number the worker issued first is announced by WAITING_REGISTERED,
+            // so answer 202 rather than a 201 that the contract promises is never notified.
+            if(!issuedHere && registration.notifiesQueued()) return r;
             return registration.view(member,r.receiptId());
         } catch(RuntimeException failure) {
             // The caller already owns a committed ticket; independent reconciliation will retry delivery.

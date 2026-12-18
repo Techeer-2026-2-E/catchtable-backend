@@ -42,7 +42,8 @@ public class WaitingIntakeLimit {
 
     record Sample(long at, long drained) {}
 
-    record Estimate(int capacity, int pending, double rate, Integer limit) {
+    /** stalled: nothing drained for a whole window while receipts wait, so the expected wait is unbounded. */
+    record Estimate(int capacity, int pending, double rate, Integer limit, boolean stalled) {
         double expectedWaitSeconds() { return rate > 0 ? pending / rate : 0; }
     }
 
@@ -57,6 +58,7 @@ public class WaitingIntakeLimit {
     private final Map<WaitingLane, ArrayDeque<Sample>> history = new HashMap<>();
     private volatile Map<WaitingLane, Estimate> estimates = Map.of();
     private volatile double expectedWait;
+    private volatile int stalledLanes;
 
     public WaitingIntakeLimit(WaitingReceiptRepository receipts, Clock clock, MeterRegistry meters,
                               @Value("${waiting.intake.time-limit.enabled:false}") boolean enabled,
@@ -74,6 +76,7 @@ public class WaitingIntakeLimit {
         this.timeRejected = meters.counter("waiting.intake.rejected", "limit", "time");
         this.capacityRejected = meters.counter("waiting.intake.rejected", "limit", "capacity");
         meters.gauge("waiting.intake.expected.wait.seconds", this, l -> l.expectedWait);
+        meters.gauge("waiting.intake.stalled.lanes", this, l -> l.stalledLanes);
     }
 
     // A bound written by an earlier run with the switch on must not keep limiting after it is turned off.
@@ -88,29 +91,42 @@ public class WaitingIntakeLimit {
         long now = clock.millis();
         var next = new HashMap<WaitingLane, Estimate>();
         double worst = 0;
+        int stalled = 0;
         for (var day : receipts.ledgerDays(LocalDate.now(clock))) {
             var lane = new WaitingLane(day.storeId(), day.day());
             var samples = history.computeIfAbsent(lane, unused -> new ArrayDeque<>());
             samples.addLast(new Sample(now, day.drained()));
-            while (samples.size() > 1 && now - samples.getFirst().at() > windowMs) samples.removeFirst();
+            // Keep the newest sample at least one window old, so a full window can be told apart from a short history.
+            while (samples.size() > 1 && now - second(samples).at() >= windowMs) samples.removeFirst();
             var estimate = estimate(day.capacity(), day.pending(), samples);
             if (!Objects.equals(estimate.limit(), day.timeLimit())) receipts.setTimeLimit(day.storeId(), day.day(), estimate.limit());
             next.put(lane, estimate);
             worst = Math.max(worst, estimate.expectedWaitSeconds());
+            if (estimate.stalled()) stalled++;
         }
         history.keySet().retainAll(next.keySet());
         estimates = next;
         expectedWait = worst;
+        stalledLanes = stalled;
     }
 
-    // No rate yet (just started, under one second of samples, or nothing drained in the window):
-    // apply only the fixed capacity, exactly as before this limit existed.
+    private static Sample second(ArrayDeque<Sample> samples) {
+        var it = samples.iterator();
+        it.next();
+        return it.next();
+    }
+
     Estimate estimate(int capacity, int pending, ArrayDeque<Sample> samples) {
         long span = samples.getLast().at() - samples.getFirst().at();
         long drained = samples.getLast().drained() - samples.getFirst().drained();
-        if (span < MIN_SPAN_MS || drained <= 0) return new Estimate(capacity, pending, 0, null);
+        // Issuing stopped: receipts wait and none left the queue for a whole window. Admit nobody new
+        // (bound = current backlog) until the worker drains again; waiting receipts are unaffected.
+        if (drained <= 0 && pending > 0 && span >= windowMs) return new Estimate(capacity, pending, 0, Math.min(capacity, pending), true);
+        // Rate unknown (just started, history shorter than a window, or an idle lane):
+        // apply only the fixed capacity, exactly as before this limit existed.
+        if (span < MIN_SPAN_MS || drained <= 0) return new Estimate(capacity, pending, 0, null, false);
         double rate = drained * 1000.0 / span;
-        return new Estimate(capacity, pending, rate, (int) Math.min(capacity, Math.floor(rate * maxWaitSeconds)));
+        return new Estimate(capacity, pending, rate, (int) Math.min(capacity, Math.floor(rate * maxWaitSeconds)), false);
     }
 
     /** Counts a 429 by the limit that caused it and returns the exception to throw. */
@@ -121,6 +137,7 @@ public class WaitingIntakeLimit {
         }
         (capacityFull.getAsBoolean() ? capacityRejected : timeRejected).increment();
         var e = estimates.get(new WaitingLane(storeId, day));
+        if (e != null && e.stalled()) return new Full(maxRetryAfterSeconds); // no rate to predict when room opens
         if (e == null || e.rate() <= 0) return new BusinessException(ErrorCode.WAITING_INTAKE_FULL);
         // Seconds until the lane drains below its bound and the next applicant fits.
         int bound = e.limit() == null ? e.capacity() : Math.min(e.capacity(), e.limit());
