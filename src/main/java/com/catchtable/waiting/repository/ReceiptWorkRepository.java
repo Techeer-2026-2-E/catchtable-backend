@@ -3,6 +3,7 @@ package com.catchtable.waiting.repository;
 import com.catchtable.waiting.dto.WaitingLane;
 import com.catchtable.waiting.dto.WaitingReceiptResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.stereotype.Repository;
@@ -25,6 +26,24 @@ public class ReceiptWorkRepository {
     public boolean lockLane(WaitingLane lane) {
         return Boolean.TRUE.equals(db.queryForObject("SELECT pg_try_advisory_xact_lock(hashtextextended(?,81842))",
                 Boolean.class,lane.key()));
+    }
+
+    /**
+     * Waits at most waitMs for the lane lock. A completion already owns its claimed rows, so missing a
+     * try-lock would strand them until the lease expires. On timeout the savepoint keeps the transaction usable.
+     */
+    public boolean awaitLane(WaitingLane lane,long waitMs) {
+        db.execute("SAVEPOINT lane_wait; SET LOCAL lock_timeout = '"+waitMs+"ms'");
+        try {
+            db.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?,81842))::text",String.class,lane.key());
+        } catch (UncategorizedSQLException failure) {
+            // Spring does not categorize PostgreSQL lock_timeout (55P03).
+            if (failure.getSQLException()==null || !"55P03".equals(failure.getSQLException().getSQLState())) throw failure;
+            db.execute("ROLLBACK TO SAVEPOINT lane_wait");
+            return false;
+        }
+        db.execute("RELEASE SAVEPOINT lane_wait; SET LOCAL lock_timeout TO DEFAULT");
+        return true;
     }
 
     public boolean permit() {
