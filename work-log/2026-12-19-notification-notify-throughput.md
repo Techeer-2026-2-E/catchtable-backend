@@ -81,6 +81,7 @@ D의 4864dff 측정(Mac mini, w-all, 폭주 고객 20% 구독, `3app-open1s` r1~
 
 | 확인한 내용 | 방법 | 결과 |
 | --- | --- | --- |
-| 묶음 중 다른 앱 연결 회원만 넘기고, 나머지는 클러스터(DB) 조회 없이 NO_CONNECTION | `NotificationClusterTest.onlyMembersConnectedElsewhereAreHandedOffAndTheRestEndWithoutADbLookup` | (빌드 창에서 실행) |
-| 기존 넘기기(두 앱에 행, 연결은 A) | `NotificationClusterTest.anAppWithoutTheConnectionHandsTheJobToTheAppThatHasIt` | (빌드 창에서 실행) |
-| 알림 테스트·전체 빌드 | `./gradlew test --tests 'com.catchtable.notification.*'`, `./gradlew build` | (빌드 창에서 실행) |
+| 묶음 중 다른 앱 연결 회원만 넘기고, 나머지는 클러스터(DB) 조회 없이 NO_CONNECTION | `NotificationClusterTest.onlyMembersConnectedElsewhereAreHandedOffAndTheRestEndWithoutADbLookup` | 통과. 전송기의 클러스터를 mock으로 두고 상호작용 0을 확인한다. 이전 코드라면 연결 없는 작업마다 `connectedElsewhere`를 불러 상호작용 검사에서 실패하고, mock이 false를 돌려 넘기기도 일어나지 않는다 |
+| 기존 넘기기(두 앱에 행, 연결은 A) | `NotificationClusterTest.anAppWithoutTheConnectionHandsTheJobToTheAppThatHasIt` | 통과 |
+| 알림 테스트 | `./gradlew test --tests 'com.catchtable.notification.*'` (DB `catchtable_test_a`, Redis 56391) | 1회차 291건 중 2건 실패. 새 테스트는 준비가 틀려(A에만 행이 있으면 라우팅상 B가 가져갈 수 없음) B에도 옮기기 전 행을 두도록 고쳤다. `SseReplayHttpTest.aMemberWhoOnlyGotConnectStillGetsWhatItMissedAfterReconnecting`(N1 꺼짐, AsyncContext 오류)은 다시 돌리니 통과했다. 두 클래스를 다시 돌린 결과 통과 |
+| 전체 빌드 | `./gradlew build` (같은 환경) | 1527건, 실패 0 |

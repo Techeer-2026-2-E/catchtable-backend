@@ -178,6 +178,7 @@ class NotificationClusterTest {
         Long nowhere = new PaymentTestData(jdbc).member("CUSTOMER");
         try {
             appA.register(member);
+            appB.register(member); // 옮기기 전의 행이 남아 B도 가져갈 수 있다. 연결은 A에만 있다
             long elsewhereId = enqueueNotify(member);
             long nowhereId = enqueueNotify(nowhere);
             var claimed = claim(processor(appB), NOTIFY);
