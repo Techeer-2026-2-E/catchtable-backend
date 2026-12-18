@@ -93,9 +93,37 @@
 ### M4. 푸시 레인 깨우기, 호출 상한
 
 - 다음 단계 시각을 정한 TX가 커밋되면 PUSH 레인을 그 시각에 깨운다(`wakePushAfterCommit`, 바로면 즉시, 3초 뒤면 전용 타이머 스레드). 연결 없음 → 즉시 푸시가 1초 안전망을 기다리지 않고, 3초 창도 3~4초가 아니라 3초다(안전망은 그대로 남아 신호를 놓치면 1초 안에 처리). 테스트: `withoutAConnectionThePushGoesAtOnceAndTheAlimtalkThirtySecondsLater`가 수동 깨우기 없이 SENT가 되는지 본다.
-- **호출(`WAITING_CALLED`)은 생성 + 3초 상한을 넣었다.** 호출 PUSH는 처음부터 `not_before = 생성 + 3초`로 저장하고, SSE 결과가 더 이른 시각을 정하면 그쪽(`least`)을 쓴다. W1 폭주로 NOTIFY 레인이 밀려도 호출 웹 푸시는 3초 안에 출발하고, 알림톡은 그 뒤 +30초다. 이유: 호출은 시간 제한(호출 만료)이 있는 유일한 알림이라 SSE 적체를 기다리면 의미가 없다. 대가로 NOTIFY가 3초 넘게 밀리면 SSE와 푸시가 둘 다 갈 수 있다(같은 tag로 한 번만 표시). 다른 알림(`WAITING_REGISTERED` 등)은 SSE 결과를 기다린다. 테스트 `aCallPushGoesThreeSecondsAfterCreationEvenIfTheSseIsStuck`(앞선 NOTIFY를 붙잡아 둔 채 3초에 SENT).
+- **호출(`WAITING_CALLED`)은 생성 + 3초 상한을 넣었다.** 호출 PUSH는 처음부터 `not_before = 생성 + 3초`로 저장하고, SSE 결과가 더 이른 시각을 정하면 그쪽(`least`)을 쓴다. W1 폭주로 NOTIFY 레인이 밀려도 호출 웹 푸시는 3초 안에 출발한다. 알림톡은 푸시가 SENT이면 그 뒤 +30초다(푸시를 보내지 못한 경우는 아래 2026-12-19 정정 F1). 이유: 호출은 시간 제한(호출 만료)이 있는 유일한 알림이라 SSE 적체를 기다리면 의미가 없다. 대가로 NOTIFY가 3초 넘게 밀리면 SSE와 푸시가 둘 다 갈 수 있다(같은 tag로 한 번만 표시). 다른 알림(`WAITING_REGISTERED` 등)은 SSE 결과를 기다린다. 테스트 `aCallPushGoesThreeSecondsAfterCreationEvenIfTheSseIsStuck`(앞선 NOTIFY를 붙잡아 둔 채 3초에 SENT).
 - 측정 해석: 호출 외 알림의 "생성→푸시" 지연은 NOTIFY 레인 적체를 포함한다.
 
 ### L6. 확인 API의 회원 식별 (한계)
 
 - ack는 `(id, member_id)`로 소유권을 확인하지만 회원 식별은 기존과 같은 `X-Member-Id` 헤더라 위조하면 남의 알림을 확인 처리해 푸시·알림톡을 막을 수 있다. 같은 헤더로 더 큰 일도 할 수 있어 새 권한은 아니다. N2로 이벤트 id가 순번(알림함 id)이 되어 추측이 쉬워졌다. 푸시 본문의 `memberId`는 구독 브라우저용으로 암호화된다. JWT를 도입할 때 서비스 워커 ack는 `memberId` 대신 알림별 토큰으로 바꿔야 한다.
+
+## 2026-12-19 정정: 수정분 재검토 반영 (F1, F2, F6, F7, F10)
+
+검토 보고서 `~/orca/experiments/catchtable-hardening/review/feat-hardening-bab76f1-fixes.md`.
+
+### F1. 상한으로 먼저 끝난 호출 푸시가 보내지 못했을 때의 알림톡
+
+- 문제(위 M4 절의 "알림톡은 그 뒤 +30초"는 푸시가 SENT일 때만 맞았다): 호출 푸시는 생성 + 3초에 나간다. 웹 푸시 구독이 없으면(`NO_SUBSCRIPTION`) 같은 TX에서 알림톡이 바로 풀려, SSE가 늦게 가거나 SSE를 보낸 지 3초가 안 됐을 때 유료 알림톡이 확인 대기 없이 나갔다.
+- 고침: 푸시가 SENT가 아니면 알림톡은 SSE 단계를 따른다.
+  - NOTIFY가 SENT로 끝났으면 `max(푸시 결과 시각, SSE 결과 + 3초)`.
+  - NOTIFY가 SENT가 아니게(연결 없음 등) 끝났으면 바로(연결 없는 손님은 지금처럼 바로 알림톡).
+  - NOTIFY가 아직이면 보류로 두고, NOTIFY 결과를 기록할 때 `SSE 결과 + 3초`(연결 없으면 바로)로 푼다.
+- 두 결과 기록 TX가 동시에 와도 한쪽이 보류를 놓치지 않게, 둘 다 먼저 그 알림의 알림톡 행을 `FOR UPDATE`로 잠근 뒤 상대 작업 상태를 읽는다(READ COMMITTED라 잠금 뒤 조회는 먼저 커밋한 쪽을 본다). 잠금 순서는 자기 작업 행 → 알림톡 행으로 같다.
+- 테스트: `aCallWithoutSubscriptionStillWaitsForTheSseAckBeforeTheAlimtalk`(SSE 연결 있음·구독 없음·NOTIFY 붙잡음: 3초에 푸시 NO_SUBSCRIPTION → 알림톡 보류 유지, 4초에 미발송, 4초에 SSE SENT → 알림톡 7초, 5초 확인 → 8초에도 미발송·SKIPPED), `aCallWithoutConnectionOrSubscriptionGoesToAlimtalkAtOnce`.
+
+### F2. 깨우기 타이머 합치기
+
+- 단계 해제 뒤 PUSH 레인 깨우기를 250ms 칸으로 합친다. 같은 칸에 이미 예약돼 있으면 새로 예약하지 않는다. 폭주 때 타이머·빈 가져가기 쿼리가 초당 최대 4번으로 묶인다(깨우기는 최대 250ms 늦을 수 있고, 안전망 1초는 그대로). 테스트 `NotificationStagesUnitTest.nearbyWakesAreCoalesced`.
+
+### F6. 끈 상태의 비용
+
+- 끈 상태의 결과 기록은 보류 PUSH 해제 UPDATE(고유 인덱스, 대개 0행) 하나만 한다. 단계 알림톡은 알림함 id로만 이어지므로 재전송이 꺼진 앱에서는 본문 파싱과 알림톡 UPDATE를 하지 않는다. eventId는 숫자인지 먼저 보고 바꾸며 예외를 쓰지 않는다. 남은 UPDATE 하나는 켠 앱이 남긴 보류를 섞인 배포에서 푸는 데(M3) 필요하다. 테스트 `NotificationStagesUnitTest.theSwitchedOffPathDoesOnlyThePushRelease`(JdbcTemplate 호출이 그 UPDATE 하나뿐).
+
+### F7·F10. 배포 주의 (코드 변경 없음)
+
+- **bab76f1(V58.1 포함) 뒤에는 829b074 JAR로 되돌릴 수 없다.** 829b074는 V58.1을 모르는데, 58.1이 그 JAR의 최신 버전(62)보다 작아 future로 무시되지 않아 기동이 실패한다("applied migration not resolved locally"). origin/dev JAR로는 되돌릴 수 있다(V58 이후가 모두 future).
+- V62까지 적용된 DB는 V58.1을 위해 다시 만들거나 한 번 `SPRING_FLYWAY_OUT_OF_ORDER=true`로 띄운다. 그동안 cluster를 켠 829b074 앱이 같이 돌면 앱 몫 INSERT가 새 CHECK에 걸려 실패한다(워커 TX라 업무에는 영향 없음, lease 뒤 다른 앱이 처리).
+- **롤링 배포 중에는 N3를 켜지 않는다.** origin/dev JAR는 `not_before`를 보지 않아 N3를 켠 새 앱이 보류한 푸시를 바로 보낸다(확인 대기 무시, 오류는 없음). 모든 앱을 새 JAR로 바꾼 뒤 켠다.

@@ -112,6 +112,21 @@ class NotificationClusterTest {
         assertThat(claimIds(processor(appA), NOTIFY)).contains(id);
     }
 
+    // 검토 F4: 넘기는 사이 회원이 이 앱에 다시 연결했으면 커밋 뒤 행을 되살린다
+    @Test
+    void aHandOffKeepsTheRowOfAMemberWhoReconnectedMeanwhile() {
+        appA.register(member);
+        appB.register(member);
+        long id = enqueueNotify();
+        NotificationJob claimed = claim(processor(appB), NOTIFY).stream().filter(j -> j.getId() == id).findFirst().orElseThrow();
+        connectionsB.save(member, new SseEmitter()); // 보내기를 포기한 뒤 다시 연결
+
+        tx.executeWithoutResult(s -> processor(appB).handOff(claimed));
+
+        assertThat(status(id)).isEqualTo("PENDING");
+        assertThat(registered(appB.instanceId())).isEqualTo(1);
+    }
+
     // 검토 M2·L7: 갱신은 기본 스케줄러가 아닌 전용 스레드에서 돌고, 정상 종료하면 이 앱의 행을 지운다
     @Test
     void heartbeatsRunOnTheirOwnThreadAndShutdownRemovesTheRows() {
@@ -123,6 +138,7 @@ class NotificationClusterTest {
         await().atMost(Duration.ofSeconds(3)).until(() -> registered(app.instanceId()) == 1);
 
         app.shutdown();
+        assertThat(app.heartbeatStopped()).isTrue(); // 검토 F3: 진행 중인 갱신이 끝난 뒤 지운다
         assertThat(registered(app.instanceId())).isZero();
     }
 
