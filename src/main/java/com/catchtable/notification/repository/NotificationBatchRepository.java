@@ -44,13 +44,18 @@ public class NotificationBatchRepository {
     // kind: NOTIFY 또는 PUSH
     @Transactional(propagation = Propagation.MANDATORY)
     public int insertJobs(String kind, List<Job> rows, OffsetDateTime now) {
+        return insertJobs(kind, rows, now, null);
+    }
+
+    // notBefore: 단계적 전달(N3)의 보류 시각. null이면 바로 가져갈 수 있다(기존 동작)
+    public int insertJobs(String kind, List<Job> rows, OffsetDateTime now, OffsetDateTime notBefore) {
         return jdbc.update("""
                 insert into notification_job
-                    (kind, job_key, member_id, event_type, target_id, call_count, payload, status, created_at)
-                select ?, i.k, i.m, i.ty, i.t, i.c, cast(i.p as jsonb), 'PENDING', ?
+                    (kind, job_key, member_id, event_type, target_id, call_count, payload, status, created_at, not_before)
+                select ?, i.k, i.m, i.ty, i.t, i.c, cast(i.p as jsonb), 'PENDING', ?, cast(? as timestamptz)
                 from unnest(?::varchar[], ?::bigint[], ?::varchar[], ?::bigint[], ?::int[], ?::text[]) as i(k, m, ty, t, c, p)
                 on conflict (job_key) do nothing
-                """, kind, now,
+                """, kind, now, notBefore,
                 array("varchar", rows.stream().map(Job::jobKey).toList()),
                 array("bigint", rows.stream().map(Job::memberId).toList()),
                 array("varchar", rows.stream().map(Job::eventType).toList()),

@@ -111,7 +111,9 @@ public class NotificationJobRecorder {
             }
         }
         wakeAfterCommit(batchRepository.insertJobs("NOTIFY", notify, now), NotificationJobKind.NOTIFY);
-        if (!push.isEmpty()) {
+        if (!push.isEmpty() && stages.enabled()) {
+            batchRepository.insertJobs("PUSH", push, now, NotificationStages.HELD); // N3: SSE 결과가 기록될 때까지 보류
+        } else if (!push.isEmpty()) {
             wakeAfterCommit(batchRepository.insertJobs("PUSH", push, now), NotificationJobKind.PUSH);
         }
     }

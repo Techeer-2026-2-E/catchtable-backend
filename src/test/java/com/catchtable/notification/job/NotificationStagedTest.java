@@ -90,6 +90,8 @@ class NotificationStagedTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
     @Autowired MeterRegistry meters;
+    @Autowired org.springframework.transaction.support.TransactionTemplate tx;
+    @Autowired org.springframework.context.ApplicationEventPublisher events;
 
     private Member owner;
     private Member customer;
@@ -219,6 +221,28 @@ class NotificationStagedTest {
         assertThat(pushSender.send(claimed, () -> {})).isEqualTo(NotificationJobResult.ACKED);
         verify(push, never()).send(any(), any(), any(), any());
         assertThat(alimtalkRow()).containsEntry("status", "SKIPPED");
+    }
+
+    // W1 번호 발급 알림(묶음 경로)도 같은 단계: 보류로 저장 → SSE 결과 뒤 웹 푸시, 알림톡 없음
+    @Test
+    void batchedRegisteredNotificationsFollowTheSameStages() {
+        var event = com.catchtable.waiting.dto.WaitingRegisteredPayload.event(customer.getId(), java.util.UUID.randomUUID(),
+                waiting.getId(), 1, store.getId(), store.getName(), LocalDate.now(clock));
+        tx.executeWithoutResult(s -> events.publishEvent(
+                new com.catchtable.notification.dto.CustomerNotificationBatch(List.of(event))));
+        assertThat(notBefore("PUSH")).isIn(NotificationStages.HELD.toInstant(),
+                finishedAtOrNull("NOTIFY")); // NOTIFY가 이미 끝났으면 그 시각으로 풀려 있다
+        var notify = awaitDone("NOTIFY");
+        assertThat(notBefore("PUSH")).isEqualTo(finishedAt(notify).toInstant());
+        worker.wake(NotificationJobKind.PUSH);
+        assertThat(awaitDone("PUSH").get("result")).isEqualTo("SENT");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM alimtalk_outbox WHERE waiting_id = ?", Long.class,
+                waiting.getId())).isZero();
+    }
+
+    private java.time.Instant finishedAtOrNull(String kind) {
+        var job = job(kind);
+        return job.get("finished_at") == null ? NotificationStages.HELD.toInstant() : finishedAt(job).toInstant();
     }
 
     @Test

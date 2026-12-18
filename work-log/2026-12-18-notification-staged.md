@@ -2,7 +2,7 @@
 
 - 작업일: 2026-12-18
 - 관련 이슈·PR·Notion: 고도화 계획 A. 알림 N3(결정 9, 10). 프런트 계약 `~/orca/experiments/catchtable-hardening/contracts/notification.md` 4~6·9·11절
-- 기준 브랜치·커밋·환경: `고도화-알림` (N2 `5fe005a` 위), 격리 테스트 DB `catchtable_test_a`·Redis 56391
+- 기준 브랜치·커밋·환경: `고도화-알림` (N2 `5fe005a` 위에서 구현, 보고 전 `feat/hardening` `57c3e2c`(W1·N2 연결 포함) 병합), 격리 테스트 DB `catchtable_test_a`·Redis 56391
 
 ## 배경과 목표
 
@@ -34,7 +34,7 @@
 
 - `V59__add_notification_ack_and_staged_delivery.sql`: `notification.acked_at`·`ack_channel`, `notification_job.not_before`, `alimtalk_outbox.notification_id`.
 - `NotificationStages`(새): 스위치·N2 확인, 단계 진행, 확인 처리, 지표.
-- `NotificationJobRecorder`: 켜면 PUSH를 보류로 저장. `AlimtalkOutboxRecorder`·`AlimtalkOutboxRepository.enqueue`: 켜면 알림 id와 함께 보류로 저장. `claimSend`·`skipInactive`: 확인된 알림 제외.
+- `NotificationJobRecorder`: 켜면 PUSH를 보류로 저장(건별 경로와 W1 묶음 경로 모두, `NotificationBatchRepository.insertJobs`에 `notBefore`). `AlimtalkOutboxRecorder`·`AlimtalkOutboxRepository.enqueue`: 켜면 알림 id와 함께 보류로 저장. `claimSend`·`skipInactive`: 확인된 알림 제외.
 - `NotificationJobProcessor`: 결과 기록 TX에서 `stages.finished`. `PushJobSender`: 확인됐으면 `ACKED`, 켜면 `staged: true`. `NotificationJobResult.ACKED` 추가.
 - 확인 API: `UserNotificationInboxController`, `NotificationInboxService.ack`, `NotificationAckRequest`.
 - `NotificationJobMetrics`: 가장 오래된 미처리 나이를 실행할 수 있게 된 시각(`greatest(created_at, not_before)`)부터 재고 아직 대기 중인 행은 뺀다. 의도한 3초 대기가 적체로 보이지 않게 한다(건수에는 PENDING으로 들어간다).
@@ -55,13 +55,14 @@
 
 | 확인한 내용 | 실제 명령 또는 방법·환경 | 결과·근거 |
 | --- | --- | --- |
-| 전체 빌드·테스트 | `DB_HOST=localhost DB_PORT=55432 DB_NAME=catchtable_test_a … REDIS_PORT=56391 ./gradlew build` | 아래 "병합 후" 참고 |
+| 전체 빌드·테스트 | `DB_HOST=localhost DB_PORT=55432 DB_NAME=catchtable_test_a … REDIS_PORT=56391 ./gradlew build` | 병합 전 1455건, `feat/hardening` 병합 후 1498건. 둘 다 실패 0, 건너뜀 0 |
 | 연결 없음 → 바로 푸시(staged:true) → 30초 뒤 알림톡 | `NotificationStagedTest.withoutAConnectionThePushGoesAtOnceAndTheAlimtalkThirtySecondsLater`(시계를 29초·30초로 옮겨 폴러 실행) | 29초 미발송, 30초 발송, 지표 push +1·alimtalk +1 |
 | SSE 후 3초 안 확인 → 푸시·알림톡 취소, 204 멱등, 남의 것 404, 잘못된 channel 400 | `anAckWithinThreeSecondsOfTheSseEventCancelsThePushAndTheAlimtalk` | 통과 |
 | 확인 없으면 3초 뒤 푸시 | `withoutAnAckThePushGoesThreeSecondsAfterTheSseEvent`(2초엔 대기, 3초에 SENT) | 통과 |
 | 늦은 확인(푸시 뒤) → 알림톡만 취소 | `anAckAfterThePushStopsOnlyTheAlimtalk` | 통과 |
 | 가져간 푸시에 확인 → 보내지 않음 | `anAckWhileThePushIsBeingClaimedStopsItBeforeSending` | ACKED, 게이트웨이 호출 없음 |
 | N2 없이 켜면 기동 실패 | `stagedDeliveryRequiresReplay` | 통과 |
+| W1 묶음 경로 | `NotificationStagedTest.batchedRegisteredNotificationsFollowTheSameStages`(`WAITING_REGISTERED` 묶음 → PUSH 보류 → SSE 결과 시각으로 풀림 → SENT, 알림톡 없음), `NotificationBatchPushTest.withStagedDeliveryBatchPushesAreHeld` | 통과 |
 | 끈 상태 = 기존 | `NotificationJobPushRecordTest.stagedOffKeepsConcurrentPush`(PUSH not_before NULL, 확인해도 대기 푸시 유지), 기존 알림·알림톡 테스트 전부(즉시 알림톡 포함) | 통과 |
 
 ## 측정 작업자 D용
