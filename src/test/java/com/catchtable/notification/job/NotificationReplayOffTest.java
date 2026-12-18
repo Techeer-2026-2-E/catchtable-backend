@@ -50,6 +50,7 @@ class NotificationReplayOffTest {
         String eventId = mapper.readTree(payload).get("eventId").asText();
         assertThat(UUID.fromString(eventId)).isNotNull();
 
+        assertThat(replayer.connectId(member, null)).isNull(); // connect에 id를 붙이지 않는다
         SseEmitter emitter = mock(SseEmitter.class);
         replayer.replayAsync(member, 1L, emitter);
         Thread.sleep(300); // verify(after)는 synchronized send의 모니터를 잡으므로 쓰지 않는다
