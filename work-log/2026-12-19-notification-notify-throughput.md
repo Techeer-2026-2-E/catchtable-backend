@@ -49,3 +49,38 @@
 - 호출(`WAITING_CALLED`)은 전송 중 호출 상태 조회로 연결을 한 번 더 빌린다(이번에 바꾸지 않음).
 - 묶음 기록 TX가 실패하면 그 묶음 작업은 PROCESSING으로 남고 lease(30초) 뒤 다시 보낸다(건별 기록 실패 때와 같은 중복 가능성, 범위만 묶음 크기).
 - 쓰기 2건이 모두 오래 멈추면 이미 가져간 나머지는 쓰기 차례를 기다린다. 기다리는 동안 lease가 지나 다른 곳이 다시 가져가면, 늦게 차례가 온 쪽은 `ClaimProgress` 연장에 실패해 보내지 않는다.
+
+## 후속: 앱 3대에서 NOTIFY 전송이 건마다 DB를 본다 (4864dff 측정 반영)
+
+### 관찰
+
+D의 4864dff 측정(Mac mini, w-all, 폭주 고객 20% 구독, `3app-open1s` r1~r3)에서 번호 발급 이벤트 수신자가 85~575명이었다. 1app은 1,556~1,913명이었다. 원자료(`raw/h-4864dff-w-all/3app-open1s-r*`)와 loadgen 소스로 좁힌 결과는 다음과 같다.
+
+- **지표의 뜻.** 구독 고객은 202를 받으면 `Retry-After`(대부분 10초) 뒤 재조회한다. 재조회가 번호를 주면 끝나고 SSE를 닫는다. `eventAt`은 재조회보다 이벤트가 먼저 왔을 때만 찍힌다. 그래서 수신자 수는 "NOTIFY가 다음 재조회보다 먼저 도착한 구독자"다.
+- **구독자 감소는 W3 429 때문이다.** 202를 받은 구독자는 784·801·621명이다(1app은 2,000명).
+- **그 뒤의 손실은 지연 때문이다.** 202 구독자를 발급 시각별로 나누면 경계가 뚜렷하다. r1은 +9초 발급분 159명 중 151명이 받았고, +15초 이후는 305명 중 0명이다. 앱 배정 오류라면 시각과 무관하게 약 1/3이 받아야 한다.
+- **3앱에서는 전송이 병목이다.** NOTIFY oldest age는 23.6·33.1초였다(1app 8.65초). PROCESSING 최대 192건은 앱 3대 × 미기록 자리 64가 꽉 찬 값이다. 처리 속도는 3app 합계 약 100건/초, 1app 약 430건/초였다.
+- 연결이 없는 작업(이 조건에서 90% 이상)은 `sendNotify`가 `connectedElsewhere`로 건마다 풀 연결을 빌렸다. 3app은 앱당 CPU 1, 풀 4라서 이 대기가 동시 2건 전송을 묶었다.
+
+### 고친 것
+
+- 가져가기 TX(`NotificationJobProcessor.claim`)에서 묶음의 NOTIFY 회원 중 살아 있는 다른 앱에 연결 행이 있는 회원을 쿼리 한 번으로 찾는다(`NotificationCluster.connectedElsewhere(Collection)`). 해당 작업에 표시(`NotificationJob.connectedElsewhere`, `@Transient`)한다.
+- `sendNotify`는 로컬 연결이 없을 때 표시된 작업만 넘기고(HandOff), 나머지는 DB를 보지 않고 NO_CONNECTION으로 끝낸다. 건별 `connectedElsewhere(Long)`은 지웠다.
+- N1이 꺼져 있으면 표시가 생기지 않는다. 이전과 같이 넘기지 않고 NO_CONNECTION이다(이전에도 꺼짐이면 조회가 false였다).
+- 가져가기 라우팅 조건("이 앱에 새 행이 있거나 어느 앱에도 없음")은 그대로다.
+
+### 한계
+
+- **놓치는 경우.** 가져가기 뒤 전송 전에 회원이 다른 앱으로 옮기면(이 앱 연결이 끊기고 다른 앱에 새로 연결), 넘기지 않고 NO_CONNECTION으로 끝낸다. 그 사이는 묶음 하나가 전송되는 시간이다. 이 회원은 대기표 재조회와 N2 재전송(켰을 때)으로 상태를 받는다. 이전에는 전송 시점에 조회해 이 경우도 넘겼다.
+
+### 관찰 대상 (보류)
+
+- **heartbeat와 등록의 풀 공유.** 연결 행 heartbeat와 구독 등록은 업무와 같은 풀(3app에서 앱당 4)을 쓴다. 풀 대기가 10초를 넘으면 행이 15초 기준을 넘겨 만료된다. 그러면 연결이 있는 앱이 아닌 곳이 작업을 가져가 NO_CONNECTION이 될 수 있다. 이번 자료(앱 로그 경고 없음, 발급 시각별 경계가 1/3이 아닌 0)에서는 증거가 없어 보류한다. 재측정에서 연결 행 나이와 heartbeat 지연을 본다.
+
+### 검증
+
+| 확인한 내용 | 방법 | 결과 |
+| --- | --- | --- |
+| 묶음 중 다른 앱 연결 회원만 넘기고, 나머지는 클러스터(DB) 조회 없이 NO_CONNECTION | `NotificationClusterTest.onlyMembersConnectedElsewhereAreHandedOffAndTheRestEndWithoutADbLookup` | (빌드 창에서 실행) |
+| 기존 넘기기(두 앱에 행, 연결은 A) | `NotificationClusterTest.anAppWithoutTheConnectionHandsTheJobToTheAppThatHasIt` | (빌드 창에서 실행) |
+| 알림 테스트·전체 빌드 | `./gradlew test --tests 'com.catchtable.notification.*'`, `./gradlew build` | (빌드 창에서 실행) |

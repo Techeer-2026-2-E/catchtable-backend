@@ -68,7 +68,18 @@ public class NotificationJobProcessor {
             }
             claimed.add(job);
         }
+        markConnectedElsewhere(claimed);
         return new ClaimBatch(claimed, !candidates.isEmpty());
+    }
+
+    // N1: 연결이 다른 앱에 있는 NOTIFY 수신자를 묶음당 쿼리 한 번으로 표시한다. 전송에서 연결이 없으면
+    // 표시된 작업만 넘기고 나머지는 DB 조회 없이 NO_CONNECTION으로 끝낸다
+    private void markConnectedElsewhere(List<NotificationJob> claimed) {
+        if (!cluster.enabled()) return;
+        List<NotificationJob> notify = claimed.stream().filter(j -> j.getKind() == NotificationJobKind.NOTIFY).toList();
+        if (notify.isEmpty()) return;
+        var elsewhere = cluster.connectedElsewhere(notify.stream().map(NotificationJob::getMemberId).distinct().toList());
+        notify.stream().filter(j -> elsewhere.contains(j.getMemberId())).forEach(NotificationJob::markConnectedElsewhere);
     }
 
     @Transactional
