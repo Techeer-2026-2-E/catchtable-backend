@@ -317,6 +317,11 @@ class NotificationClusterTest {
             }
 
             @Override
+            public void completeAll(List<Completion> completions) {
+                tx.executeWithoutResult(s -> super.completeAll(completions));
+            }
+
+            @Override
             public void completeFanout(Long jobId, int attempt, int recipients, int sentCount) {
                 tx.executeWithoutResult(s -> super.completeFanout(jobId, attempt, recipients, sentCount));
             }
