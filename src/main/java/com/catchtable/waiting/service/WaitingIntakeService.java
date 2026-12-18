@@ -27,6 +27,7 @@ public class WaitingIntakeService {
     private final WaitingReceiptRepository receipts;
     private final StoreRepository stores;
     private final WaitingService waitings;
+    private final WaitingIntakeLimit limits;
     private final Clock clock;
 
     private final TransactionTemplate transactions;
@@ -98,8 +99,9 @@ public class WaitingIntakeService {
         if (!memberFound) {
             throw new BusinessException(ErrorCode.MEMBER_NOT_FOUND);
         }
-        var receipt = receipts.issue(memberId, storeId, at.toLocalDate(), request.partyCount(), at, key)
-                .orElseThrow(() -> new BusinessException(ErrorCode.WAITING_INTAKE_FULL));
+        LocalDate day = at.toLocalDate();
+        var receipt = receipts.issue(memberId, storeId, day, request.partyCount(), at, key)
+                .orElseThrow(() -> limits.rejection(storeId, day, () -> receipts.capacityFull(storeId, day)));
         return new WaitingSubmission.Receipt(receipt.receipt(), true, receipt.idleHead());
     }
 
