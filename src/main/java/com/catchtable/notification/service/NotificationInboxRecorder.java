@@ -5,6 +5,8 @@ import com.catchtable.notification.entity.Notification;
 import com.catchtable.notification.repository.NotificationRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.event.EventListener;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
@@ -18,7 +20,9 @@ public class NotificationInboxRecorder {
     private final NotificationRepository notificationRepository;
     private final Clock clock;
 
+    // 알림 작업(NotificationJobRecorder)보다 먼저 저장해 작업 본문의 eventId를 이 행 id로 만들 수 있게 한다 (N2)
     @EventListener
+    @Order(Ordered.HIGHEST_PRECEDENCE)
     public void record(CustomerNotificationEvent event) {
         // 점주 화면 갱신·순번 변경은 저장 안 함
         if (!Notification.isInboxType(event.type())) {

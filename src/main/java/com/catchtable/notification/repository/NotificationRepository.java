@@ -61,4 +61,8 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
 
     // 본인 알림 1건 (삭제용)
     Optional<Notification> findByIdAndMemberId(Long id, Long memberId);
+
+    // 알림 작업 본문의 eventId (N2)
+    @Query("select n.id from Notification n where n.memberId = :memberId and n.eventKey = :eventKey")
+    Optional<Long> findIdByMemberIdAndEventKey(@Param("memberId") Long memberId, @Param("eventKey") String eventKey);
 }

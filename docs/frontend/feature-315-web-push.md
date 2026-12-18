@@ -33,6 +33,7 @@
 - `title`: 웨이팅 호출·웨이팅 취소·웨이팅 만료·예약 변경·예약 취소.
 - 이동 경로는 서버가 주지 않는다. 클릭하면 `type`과 `targetId`(웨이팅 id 또는 예약 id)로 프런트가 화면을 정한다.
 - `tag`는 SSE `eventId`와 같다. `showNotification`의 `tag`로 넘겨 같은 알림이 두 번 쌓이지 않게 한다.
+- 재전송(`notification.replay.enabled`)을 켠 서버는 `tag`가 알림함 id(숫자 문자열)이고, 본문에 `eventId`(= `tag`)와 `memberId`를 더한다([재전송 기록](../../work-log/2026-12-18-notification-replay.md)).
 - 호출 알림은 호출 만료 시각이 지나면 푸시 서비스가 버린다. 나머지는 1일.
 
 ## `sw.js` 규칙
