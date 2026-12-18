@@ -62,6 +62,14 @@ public class WaitingController {
         return builder.body(result);
     }
 
+    // Controller-local, so it takes precedence over the global BusinessException handler (fixed Retry-After: 2).
+    @ExceptionHandler(com.catchtable.waiting.service.WaitingIntakeLimit.Full.class)
+    public ResponseEntity<com.catchtable.global.exception.ErrorResponse> intakeFull(com.catchtable.waiting.service.WaitingIntakeLimit.Full full) {
+        return ResponseEntity.status(full.getErrorCode().getStatus())
+                .header(HttpHeaders.RETRY_AFTER, Long.toString(full.getRetryAfterSeconds()))
+                .body(com.catchtable.global.exception.ErrorResponse.of(full.getErrorCode()));
+    }
+
     @ExceptionHandler({org.springframework.transaction.CannotCreateTransactionException.class,
             org.springframework.transaction.TransactionSystemException.class, org.springframework.dao.TransientDataAccessException.class,
             org.springframework.dao.DataAccessResourceFailureException.class})

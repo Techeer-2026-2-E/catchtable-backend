@@ -8,6 +8,7 @@ import org.springframework.stereotype.Repository;
 
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -87,7 +88,7 @@ public class WaitingReceiptRepository {
         return jdbc.query("""
                 WITH issued AS (
                     UPDATE waiting_intake_day SET pending_count=pending_count+1, last_sequence=last_sequence+1
-                    WHERE store_id=? AND received_date=? AND ledger_route AND pending_count<capacity
+                    WHERE store_id=? AND received_date=? AND ledger_route AND pending_count<LEAST(capacity,time_limit)
                     RETURNING store_id, received_date, last_sequence, pending_count
                 ), receipt AS (
                     INSERT INTO waiting_receipt(member_id, receipt_id, store_id, received_date, intake_sequence,
@@ -101,6 +102,39 @@ public class WaitingReceiptRepository {
                 SELECT receipt.*, issued.pending_count AS backlog FROM receipt CROSS JOIN issued
                 """, (rs,i)->new Issued(RECEIPT.mapRow(rs,i).withAhead(rs.getInt("backlog")-1),rs.getInt("backlog")==1), storeId, date, memberId, UUID.randomUUID(), partyCount, receivedAt, key)
                 .stream().findFirst();
+    }
+
+    public record LedgerDay(long storeId, LocalDate day, int capacity, int pending, long drained, Integer timeLimit) {}
+
+    // drained = receipts that left the queue (registered or withdrawn); it only grows.
+    public List<LedgerDay> ledgerDays(LocalDate day) {
+        return jdbc.query("""
+                SELECT store_id,received_date,capacity,pending_count,last_sequence-pending_count AS drained,time_limit
+                FROM waiting_intake_day WHERE received_date=? AND ledger_route
+                """, (rs, i) -> new LedgerDay(rs.getLong("store_id"), rs.getObject("received_date", LocalDate.class),
+                rs.getInt("capacity"), rs.getInt("pending_count"), rs.getLong("drained"),
+                rs.getObject("time_limit", Integer.class)), day);
+    }
+
+    // Skip a row an admission holds; the next refresh writes the bound again.
+    public void setTimeLimit(long storeId, LocalDate day, Integer limit) {
+        jdbc.update("""
+                UPDATE waiting_intake_day d SET time_limit=?::integer FROM (
+                    SELECT store_id,received_date FROM waiting_intake_day
+                    WHERE store_id=? AND received_date=? AND time_limit IS DISTINCT FROM ?::integer
+                    FOR NO KEY UPDATE SKIP LOCKED) t
+                WHERE (d.store_id,d.received_date)=(t.store_id,t.received_date)
+                """, limit, storeId, day, limit);
+    }
+
+    public void clearTimeLimits() {
+        jdbc.update("UPDATE waiting_intake_day SET time_limit=NULL WHERE time_limit IS NOT NULL");
+    }
+
+    public boolean capacityFull(long storeId, LocalDate day) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT FROM waiting_intake_day WHERE store_id=? AND received_date=? AND pending_count>=capacity)
+                """, Boolean.class, storeId, day));
     }
 
     public void bind(long memberId, String key, UUID receiptId) {
