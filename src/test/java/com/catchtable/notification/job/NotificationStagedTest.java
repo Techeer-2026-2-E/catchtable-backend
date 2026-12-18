@@ -133,8 +133,7 @@ class NotificationStagedTest {
         assertThat(notify.get("result")).isEqualTo("NO_CONNECTION");
         assertThat(notBefore("PUSH")).isEqualTo(finishedAt(notify).toInstant()); // 기다리지 않는다
 
-        worker.wake(NotificationJobKind.PUSH);
-        var sent = awaitDone("PUSH");
+        var sent = awaitDone("PUSH"); // 결과 기록이 커밋되면 PUSH 레인을 바로 깨운다 (안전망 없이)
         assertThat(sent.get("result")).isEqualTo("SENT");
         var body = org.mockito.ArgumentCaptor.forClass(byte[].class);
         verify(push).send(any(), body.capture(), any(), any());
@@ -207,8 +206,8 @@ class NotificationStagedTest {
 
     @Test
     void anAckWhileThePushIsBeingClaimedStopsItBeforeSending() throws Exception {
+        blockNotifyLane(); // 푸시가 생성 + 3초 전에 나가지 않게 SSE 단계를 붙잡아 둔다
         call();
-        awaitDone("NOTIFY");
         // 푸시 작업을 이미 가져간 상태(PROCESSING)에서 확인이 온다: 취소 UPDATE는 PENDING만 건드린다
         jdbc.update("""
                 UPDATE notification_job SET status = 'PROCESSING', attempt_count = 1, started_at = now(),
@@ -245,9 +244,69 @@ class NotificationStagedTest {
         return job.get("finished_at") == null ? NotificationStages.HELD.toInstant() : finishedAt(job).toInstant();
     }
 
+    // 검토 M4: 호출의 웹 푸시는 SSE(NOTIFY 레인)가 밀려 있어도 생성 + 3초에 간다
+    @Test
+    void aCallPushGoesThreeSecondsAfterCreationEvenIfTheSseIsStuck() {
+        blockNotifyLane();
+        call();
+        assertThat(notBefore("PUSH")).isEqualTo(START.plusSeconds(3).toInstant());
+        clock.set(START.plusSeconds(3));
+        worker.wake(NotificationJobKind.PUSH);
+        assertThat(awaitDone("PUSH").get("result")).isEqualTo("SENT");
+        assertThat(job("NOTIFY", "WAITING_CALLED")).containsEntry("status", "PENDING");
+    }
+
+    // 검토 M3: 끈 앱은 기동할 때, 그리고 결과를 기록할 때 켠 앱이 남긴 보류 단계를 풀어 기존 동시 발송처럼 만든다
+    @Test
+    void aSwitchedOffAppReleasesHeldStages() {
+        blockNotifyLane();
+        call();
+        assertThat(alimtalkDue()).isEqualTo(NotificationStages.HELD.toInstant());
+        var off = new NotificationStages(false, false, jdbc, mapper, clock, meters, null);
+
+        off.releaseHeldWhenDisabled();
+
+        assertThat(jdbc.queryForObject("SELECT not_before FROM notification_job WHERE kind = 'PUSH' AND member_id = ?",
+                OffsetDateTime.class, customer.getId())).isNull();
+        assertThat(alimtalkDue()).isEqualTo(START.toInstant());
+    }
+
+    @Test
+    void aSwitchedOffAppReleasesTheHeldPushWhenItRecordsTheSseResult() {
+        var registered = com.catchtable.waiting.dto.WaitingRegisteredPayload.event(customer.getId(),
+                java.util.UUID.randomUUID(), waiting.getId(), 1, store.getId(), store.getName(), LocalDate.now(clock));
+        blockNotifyLane();
+        tx.executeWithoutResult(s -> events.publishEvent(
+                new com.catchtable.notification.dto.CustomerNotificationBatch(List.of(registered))));
+        assertThat(notBefore("PUSH")).isEqualTo(NotificationStages.HELD.toInstant());
+        var notify = jobs.findById(((Number) job("NOTIFY", "WAITING_REGISTERED").get("id")).longValue()).orElseThrow();
+        notify.claim(OffsetDateTime.now(clock), Duration.ofSeconds(30));
+        notify.complete(NotificationJobResult.NO_CONNECTION, OffsetDateTime.now(clock));
+        var off = new NotificationStages(false, false, jdbc, mapper, clock, meters, null);
+
+        tx.executeWithoutResult(s -> off.finished(notify));
+
+        assertThat(jdbc.queryForObject("SELECT not_before FROM notification_job WHERE kind = 'PUSH' AND member_id = ?",
+                OffsetDateTime.class, customer.getId())).isNull();
+    }
+
+    // 같은 회원의 앞선 NOTIFY가 처리 중이면 뒤 NOTIFY는 가져가지 않는다 (회원별 순서 조건)
+    private void blockNotifyLane() {
+        jdbc.update("""
+                INSERT INTO notification_job (kind, job_key, member_id, event_type, target_id, payload, status,
+                    attempt_count, created_at, started_at, lease_until)
+                VALUES ('NOTIFY', ?, ?, 'RESERVATION_CANCELED', 1, '{}', 'PROCESSING', 1, ?, ?, ?)""",
+                "blocker:" + customer.getId(), customer.getId(), START, START, START.plusHours(1));
+    }
+
+    private Map<String, Object> job(String kind, String type) {
+        return jdbc.queryForMap("SELECT * FROM notification_job WHERE kind = ? AND member_id = ? AND event_type = ?",
+                kind, customer.getId(), type);
+    }
+
     @Test
     void stagedDeliveryRequiresReplay() {
-        assertThatThrownBy(() -> new NotificationStages(true, false, jdbc, mapper, clock, meters))
+        assertThatThrownBy(() -> new NotificationStages(true, false, jdbc, mapper, clock, meters, null))
                 .isInstanceOf(IllegalStateException.class);
     }
 

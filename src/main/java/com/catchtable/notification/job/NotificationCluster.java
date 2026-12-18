@@ -9,13 +9,17 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 
 // 앱 간 알림 전달 (notification.cluster.enabled). 끄면 아무것도 하지 않고 앱 메모리 연결만 쓴다.
 // - 연결 등록: 이 앱에 SSE 연결이 있는 수신자를 notification_connection에 남기고 5초마다 확인 시각을 갱신한다.
@@ -37,6 +41,7 @@ public class NotificationCluster {
     private final TransactionTemplate tx;
     private final SseEmitterRepository connections;
     private final NotificationJobRepository jobs;
+    private volatile ScheduledExecutorService heartbeats;
 
     @Autowired
     public NotificationCluster(@Value("${notification.cluster.enabled:false}") boolean enabled,
@@ -68,6 +73,55 @@ public class NotificationCluster {
         return enabled;
     }
 
+    // 갱신은 전용 스레드에서 돈다. 기본 스케줄러(스레드 1개)는 알림톡 동기 HTTP 등과 같이 써서
+    // 15초 넘게 밀리면 이 앱 회원이 "연결 없음"으로 보일 수 있다 (검토 M2)
+    @PostConstruct
+    public void start() {
+        if (!enabled) return;
+        heartbeats = Executors.newSingleThreadScheduledExecutor(
+                Thread.ofPlatform().daemon().name("notification-heartbeat").factory());
+        heartbeats.scheduleWithFixedDelay(this::heartbeat, 0, HEARTBEAT_MILLIS, TimeUnit.MILLISECONDS);
+    }
+
+    // 정상 종료: 이 앱의 연결 행을 지워 다른 앱이 15초 만료를 기다리지 않게 한다 (검토 L7)
+    @PreDestroy
+    public void shutdown() {
+        if (heartbeats != null) heartbeats.shutdownNow();
+        if (!enabled) return;
+        try {
+            jdbc.update("delete from notification_connection where instance_id = ?", instanceId);
+        } catch (RuntimeException e) {
+            log.warn("종료 중 알림 연결 행 정리 실패, 15초 뒤 만료됨: {}", e.toString());
+        }
+    }
+
+    // 이 수신자의 로컬 연결이 하나도 없으면 이 앱의 행을 바로 지운다 (검토 M1). 지운 사이 새로 연결됐으면 다시 등록
+    public void disconnected(Long memberId) {
+        if (!enabled || !connections.connections(memberId).isEmpty()) return;
+        try {
+            forget(memberId);
+        } catch (DataAccessException e) {
+            log.warn("알림 연결 행 삭제 실패, 다음 갱신 때 정리 memberId={}: {}", memberId, e.toString());
+            return;
+        }
+        if (!connections.connections(memberId).isEmpty()) register(memberId);
+    }
+
+    // 이 앱의 이 수신자 행을 지운다
+    void forget(Long memberId) {
+        if (!enabled) return;
+        jdbc.update("delete from notification_connection where member_id = ? and instance_id = ?", memberId, instanceId);
+    }
+
+    // 이 앱에는 연결이 없는데 살아 있는 다른 앱에 연결 행이 있는지 (그 앱에 작업을 넘긴다)
+    public boolean connectedElsewhere(Long memberId) {
+        if (!enabled) return false;
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "select exists (select 1 from notification_connection where member_id = ? and instance_id <> ?"
+                        + " and seen_at > now() - make_interval(secs => ?))",
+                Boolean.class, memberId, instanceId, EXPIRY_SECONDS));
+    }
+
     public String instanceId() {
         return instanceId;
     }
@@ -88,7 +142,6 @@ public class NotificationCluster {
     // 지금 연결된 수신자로 이 앱의 등록을 맞춘다. 끊긴 수신자 행은 지우고, 오래전에 죽은 앱의 행도 정리한다.
     // 같은 TX의 now()로 갱신하고 그보다 오래된 이 앱의 행만 지운다. 연결 목록은 TX 시작 뒤에 읽어
     // 그 사이 새로 등록된 행(시각이 같거나 늦음)을 지우지 않는다.
-    @Scheduled(fixedDelay = HEARTBEAT_MILLIS)
     public void heartbeat() {
         if (!enabled) return;
         try {
@@ -104,7 +157,8 @@ public class NotificationCluster {
                 jdbc.update("delete from notification_connection where seen_at < now() - make_interval(secs => ?)",
                         DELETE_AFTER_SECONDS);
             });
-        } catch (DataAccessException e) {
+        } catch (RuntimeException e) {
+            // 예약 실행이 예외로 멈추지 않게 모두 잡는다
             log.warn("알림 연결 갱신 실패, 다음 주기에 다시 시도: {}", e.toString());
         }
     }
