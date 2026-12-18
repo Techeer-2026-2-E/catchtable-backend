@@ -1159,6 +1159,56 @@
           "sort": "desc"
         }
       }
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "Notification Replay",
+      "description": "재연결한 구독이 Last-Event-ID로 놓친 고객 알림을 다시 받은 초당 요청 수와 이벤트 수입니다(notification.replay.enabled=true일 때만).",
+      "gridPos": {
+        "x": 16,
+        "y": 57,
+        "w": 8,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "catchtable-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(notification_replay_requests_total{job=\"catchtable-backend\"}[$__rate_interval]))",
+          "legendFormat": "재전송 요청",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(notification_replay_events_total{job=\"catchtable-backend\"}[$__rate_interval]))",
+          "legendFormat": "재전송 이벤트",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
     }
   ]
 }

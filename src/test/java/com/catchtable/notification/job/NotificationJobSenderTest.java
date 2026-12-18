@@ -30,6 +30,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class NotificationJobSenderTest {
 
@@ -83,6 +84,32 @@ class NotificationJobSenderTest {
                     .collect(Collectors.joining());
             assertThat(raw).contains("id:" + eventId + "\n");
             assertThat(raw).contains("event:RESERVATION_CONFIRMED\n");
+        }
+    }
+
+    @Test
+    @DisplayName("재전송을 켜면 알림함에 없는 점주 갱신은 SSE id 없이 보낸다 (끄면 기존처럼 id를 보낸다)")
+    void fanoutHasNoSseIdWhenReplayIsOn() throws Exception {
+        assertThat(refreshFrame(false)).contains("id:");
+        assertThat(refreshFrame(true)).doesNotContain("id:").contains("event:WAITING_CHANGED\n");
+    }
+
+    private String refreshFrame(boolean replay) throws Exception {
+        var targets = mock(NotificationJobTargetQuery.class);
+        when(targets.storeOwnerId(5L)).thenReturn(java.util.Optional.of(2L));
+        var fanout = new NotificationJobSender(repository, allowAll, targets, mapper, CLOCK, writer,
+                mock(NotificationCluster.class));
+        org.springframework.test.util.ReflectionTestUtils.setField(fanout, "replayEnabled", replay);
+        SseEmitter emitter = mock(SseEmitter.class);
+        repository.save(2L, emitter);
+        try {
+            fanout.sendRefresh(NotificationJob.refresh(5L, OffsetDateTime.now(CLOCK)), () -> {});
+            ArgumentCaptor<SseEmitter.SseEventBuilder> captor = ArgumentCaptor.forClass(SseEmitter.SseEventBuilder.class);
+            verify(emitter).send(captor.capture());
+            return captor.getValue().build().stream().map(part -> String.valueOf(part.getData()))
+                    .collect(Collectors.joining());
+        } finally {
+            repository.delete(2L, emitter);
         }
     }
 
