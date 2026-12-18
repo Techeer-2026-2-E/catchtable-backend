@@ -15,6 +15,7 @@ class ReceiptRegistrationTest {
     @Autowired ReceiptRegistration service;
     @Autowired com.catchtable.waiting.repository.ReceiptWorkRepository work;
     @Autowired WaitingService restaurant;
+    @Autowired io.micrometer.core.instrument.MeterRegistry meters;
     long member,store;
     WaitingLane lane;
     UUID id;
@@ -135,5 +136,45 @@ class ReceiptRegistrationTest {
             c.rollback();
         }
         assertThat(service.complete(service.claim(lane,id).orElseThrow())).isTrue();
+    }
+
+    // 측정(3app, W1 켬): 다른 앱이 레인 잠금을 잠깐 쥔 순간 complete가 false로 끝나 claim한 행이 lease(5초) 동안 레인을 막았다
+    @Test void completeWaitsForALaneLockHeldBrieflyByAnotherApp() throws Exception {
+        var claimed=service.claim(lane,id).orElseThrow();
+        try(var other=java.util.Objects.requireNonNull(db.getDataSource()).getConnection()) {
+            holdLaneLock(other);
+            var completion=java.util.concurrent.CompletableFuture.supplyAsync(()->service.complete(claimed));
+            Thread.sleep(300);
+            assertThat(completion).isNotDone();
+            other.rollback();
+            assertThat(completion.get(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        }
+        assertThat(service.view(member,id).waitNumber()).isEqualTo(1);
+    }
+
+    @Test void completeReleasesItsClaimWhenTheLaneStaysLocked() throws Exception {
+        var claimed=service.claim(lane,id).orElseThrow();
+        double before=meters.counter("waiting.dispatch.lane.wait.timeout").count();
+        try(var other=java.util.Objects.requireNonNull(db.getDataSource()).getConnection()) {
+            holdLaneLock(other);
+            long start=System.nanoTime();
+            assertThat(service.complete(claimed)).isFalse();
+            assertThat(java.time.Duration.ofNanos(System.nanoTime()-start)).isBetween(
+                    java.time.Duration.ofMillis(900),java.time.Duration.ofSeconds(3));
+            other.rollback();
+        }
+        // 다른 앱이 lease를 기다리지 않고 바로 가져갈 수 있다
+        assertThat(service.view(member,id).status()).isEqualTo("PENDING");
+        assertThat(db.queryForObject("SELECT claim_token IS NULL FROM waiting_receipt WHERE receipt_id=?",Boolean.class,id)).isTrue();
+        assertThat(meters.counter("waiting.dispatch.lane.wait.timeout").count()).isEqualTo(before+1);
+        assertThat(service.complete(service.claim(lane,id).orElseThrow())).isTrue();
+    }
+
+    private void holdLaneLock(java.sql.Connection other) throws java.sql.SQLException {
+        other.setAutoCommit(false);
+        try(var s=other.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended(?,81842))")) {
+            s.setString(1,lane.key());
+            s.execute();
+        }
     }
 }
