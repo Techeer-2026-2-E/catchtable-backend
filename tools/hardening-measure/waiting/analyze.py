@@ -107,6 +107,16 @@ def notify_info():
     info['prom_open_max'] = prom(f'max by (lane, status) (max_over_time(notification_job_open{{{sel}}}[{w}]))')
     info['prom_oldest_age_max'] = prom(f'max by (lane) (max_over_time(notification_job_oldest_age_seconds{{{sel}}}[{w}]))')
     subs = [r for r in burst if r.get('sse')]
+    t0 = next((r['epoch'] for r in recs if r.get('k') == 't0'), None)
+    delays = []  # 번호 발급(DB waiting 생성)부터 이벤트 도착까지(같은 Docker VM 시계)
+    for r in subs:
+        row = by_receipt.get(r.get('receipt') or '')
+        if t0 and r.get('eventAnyAt') and row and row.get('issued_epoch'):
+            delays.append((t0 + r['eventAnyAt'] / 1000 - float(row['issued_epoch'])) * 1000)
+    info['event_any'] = sum(1 for r in subs if r.get('eventAnyAt'))
+    info['event_before_poll'] = sum(1 for r in subs if r.get('eventAt'))
+    info['subscribers_accepted'] = sum(1 for r in subs if r['status'] in (200, 201, 202))
+    info['issue_to_event_ms'] = dist(delays)
     info['client'] = {'subscribers': len(subs), 'connected': sum(1 for r in subs if r.get('sseConnect')),
                       'connect_failures': sum(r.get('sseFail', 0) for r in subs), 'closed_before_number': sum(r.get('sseClosed', 0) for r in subs),
                       'with_events': sum(1 for r in subs if r.get('sseEvents')), 'got_number_event': sum(1 for r in subs if r.get('eventAt'))}

@@ -98,7 +98,8 @@ type wrec struct {
 	SSEFail     int64   `json:"sseFail,omitempty"`    // 구독 연결 실패
 	SSEClosed   int64   `json:"sseClosed,omitempty"`  // 번호 확인 전에 끊긴 수
 	SSEEvents   int64   `json:"sseEvents,omitempty"`  // connect 외 이벤트 수
-	EventAt     float64 `json:"eventAt,omitempty"`    // 번호 발급 SSE 이벤트를 처음 받은 시각
+	EventAt     float64 `json:"eventAt,omitempty"`    // 재조회보다 먼저 받은 번호 발급 이벤트로 재조회를 시작한 시각
+	EventAnyAt  float64 `json:"eventAnyAt,omitempty"` // 번호 발급 이벤트가 처음 도착한 시각(재조회보다 늦어도 기록, 번호 확인 뒤 최대 3초)
 	Polls       int     `json:"polls"`
 	PollErrors  int     `json:"pollErrors"`
 	FinalStatus string  `json:"finalStatus,omitempty"`
@@ -132,6 +133,9 @@ func waitingUser(c *http.Client, base string, store, member int64, sched time.Du
 	var notified chan struct{}
 	var sseAt float64
 	var sseConnect, sseFail, sseClosed, sseEvents int64 // 구독 연결 상태(콜백은 다른 고루틴)
+	var eventAnyUs int64                                // 번호 발급 이벤트가 (재조회보다 늦더라도) 처음 도착한 시각(µs, t0 기준)
+	arrived := make(chan struct{})
+	var arrivedOnce sync.Once
 	if so.on {
 		notified = make(chan struct{}, 1)
 		stop := make(chan struct{})
@@ -157,6 +161,8 @@ func waitingUser(c *http.Client, base string, store, member int64, sched time.Du
 				sendAck(c, base, member, name, id)
 			}
 			if name == so.event {
+				atomic.CompareAndSwapInt64(&eventAnyUs, 0, time.Since(t0).Microseconds())
+				arrivedOnce.Do(func() { close(arrived) })
 				select {
 				case notified <- struct{}{}:
 				default:
@@ -210,6 +216,15 @@ func waitingUser(c *http.Client, base string, store, member int64, sched time.Du
 		}
 	}
 	r.EventAt = sseAt
+	if so.on && r.Number > 0 { // 재조회로 번호를 먼저 받아도 구독을 3초 더 열어 늦은 이벤트를 기다린다
+		select {
+		case <-arrived:
+		case <-time.After(3 * time.Second):
+		}
+	}
+	if us := atomic.LoadInt64(&eventAnyUs); us > 0 {
+		r.EventAnyAt = float64(us) / 1000
+	}
 	r.SSEConnect, r.SSEFail, r.SSEClosed, r.SSEEvents = atomic.LoadInt64(&sseConnect), atomic.LoadInt64(&sseFail), atomic.LoadInt64(&sseClosed), atomic.LoadInt64(&sseEvents)
 	emit(r)
 }
@@ -246,7 +261,8 @@ func waitingMain(args []string) {
 	defer done()
 	c := client(30 * time.Second)
 	so := sseOpts{on: *sse, ack: *ack, event: *event, sc: &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 20000, DisableCompression: true}}}
-	t0 = time.Now().Add(*lead + 2*time.Second) // 폭주 시작을 0으로 둔다(구독 2초 앞서 시작)
+	t0 = time.Now().Add(*lead + 2*time.Second)                              // 폭주 시작을 0으로 둔다(구독 2초 앞서 시작)
+	emit(map[string]any{"k": "t0", "epoch": float64(t0.UnixMicro()) / 1e6}) // DB 시각(epoch)과 맞추기 위한 기준
 	var wg sync.WaitGroup
 	for i := 0; i < *users; i++ {
 		wg.Add(1)

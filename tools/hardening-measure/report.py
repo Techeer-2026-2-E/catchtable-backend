@@ -35,6 +35,9 @@ COLS = {
                 ('notify_open_at_end', 'notify.open_at_end'), ('sse_connected', 'notify.client.connected'),
                 ('sse_got_number_event', 'notify.client.got_number_event'), ('sse_closed_before_number', 'notify.client.closed_before_number'),
                 ('sse_connect_failures', 'notify.client.connect_failures'),
+                ('sse_subscribers_accepted', 'notify.subscribers_accepted'), ('event_before_poll', 'notify.event_before_poll'),
+                ('event_any', 'notify.event_any'), ('issue_to_event_p50_ms', 'notify.issue_to_event_ms.p50'),
+                ('issue_to_event_p95_ms', 'notify.issue_to_event_ms.p95'),
                 ('other_store_during_requests', 'other_store.during.requests'), ('other_store_during_errors', 'other_store.during.errors'),
                 ('other_store_during_first_p95_ms', 'other_store.during.first_response.p95'),
                 ('other_store_before_first_p95_ms', 'other_store.before.first_response.p95'),
@@ -63,7 +66,8 @@ COLS = {
 # 핵심 표(summary.md 맨 위, summary-key.csv): 조건마다 세 회차의 중앙값과 범위
 KEY = {
     'waiting': ['first_resp_p95_ms', 'first_resp_p99_ms', 'number_confirm_p95_ms', 'number_confirm_p99_ms', 'sse_subscribers',
-                'number_event_n', 'number_event_p95_ms', 'number_event_p99_ms', 'number_sse_p95_ms', 'number_sse_p99_ms', 'number_poll_p95_ms', 'number_poll_p99_ms',
+                'number_event_n', 'number_event_p95_ms', 'number_event_p99_ms', 'sse_subscribers_accepted', 'event_before_poll', 'event_any',
+                'issue_to_event_p50_ms', 'issue_to_event_p95_ms', 'number_sse_p95_ms', 'number_sse_p99_ms', 'number_poll_p95_ms', 'number_poll_p99_ms',
                 'issue_complete_s', 'lost_after_2xx', 'unissued', 'duplicate_numbers', 'order_inversions',
                 'rejected_429_first_resp_p95_ms', 'issued_while_429', 'other_store_during_errors', 'other_store_during_first_p95_ms',
                 'other_store_after_errors', 'other_store_after_first_p95_ms'],
