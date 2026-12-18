@@ -66,5 +66,31 @@ SSE 연결은 각 앱의 메모리(`SseEmitterRepository`)에만 있다. 앱이 
 ## 남은 점과 후속 작업
 
 - 한 회원이 **여러 앱에 동시에** 연결된 경우(예: 휴대폰과 PC가 다른 앱) 고객 알림(NOTIFY)은 가져간 앱의 연결에만 간다. 점주 갱신·순번(fanout)은 모든 앱에 간다. NOTIFY까지 앱마다 나누면 결과·순서·N3의 단계 전달 판단이 복잡해져 이번에는 하지 않았다. 알림함에는 남는다.
-- 손님이 연결을 옮긴 직후(이전 앱 행이 아직 살아 있는 5초 안) 작업은 이전 앱이 가져가 `NO_CONNECTION`일 수 있다. N2의 `Last-Event-ID` 재전송이 이 틈을 메운다.
+- ~~손님이 연결을 옮긴 직후(이전 앱 행이 아직 살아 있는 5초 안) 작업은 이전 앱이 가져가 `NO_CONNECTION`일 수 있다. N2의 `Last-Event-ID` 재전송이 이 틈을 메운다.~~ 이 문장은 틀렸다. 2026-12-18 정정 아래 참고.
 - Grafana 패널은 N4 그대로다(앱 대수 관계없이 의미 유지).
+
+## 2026-12-18 정정: 독립 검토 반영 (H1, M1, M2, L7)
+
+검토 보고서 `~/orca/experiments/catchtable-hardening/review/feat-hardening-829b074.md`.
+
+### H1. V58 뒤 이전 JAR의 합치기 SQL 실패 → V58.1
+
+- 문제: V58이 `uq_notification_job_refresh_pending`·`uq_notification_job_queue_pending` 조건에 `instance_id IS NULL`을 더했다. 이전 JAR(origin/dev)의 `ON CONFLICT (store_id) WHERE kind='REFRESH' AND status='PENDING'`은 이 조건을 함의하지 않아 인덱스를 고르지 못하고(42P10) 업무 TX 전체가 롤백된다. 롤백 배포·혼합 배포·"도입 전" 측정 DB 재사용에서 터진다.
+- 고른 방법: 앱 몫 작업을 **별도 kind `REFRESH_APP`·`QUEUE_APP`**로 둔다. 같은 테이블·같은 lease·SKIP LOCKED·재시도 경로를 그대로 쓰면서 원래 kind의 부분 인덱스와 겹치지 않는다. 별도 테이블은 가져가기·lease·재시도를 다시 만들어야 해 코드가 커서 고르지 않았다. 이전 JAR는 `kind in (:kinds)`로 자기 kind만 가져가므로 새 kind 행을 읽지 않는다.
+- `V58.1__restore_fanout_pending_indexes.sql`: kind CHECK에 두 kind 추가, 이미 있던 앱 몫 행을 새 kind로 옮김, `instance_id`는 새 kind에만 있도록 CHECK, 원래 두 인덱스를 V40.2 정의 그대로 다시 만들고 앱 몫용 인덱스 두 개(`uq_notification_job_refresh_app_pending`, `uq_notification_job_queue_app_pending`)를 따로 둔다. V58은 고쳐 쓰지 않았다.
+- 순서 주의: V58.1은 V59~V62보다 번호가 작다. 이미 V62까지 적용된 DB는 `outOfOrder`가 꺼져 있어 기동 때 검증 실패("resolved migration not applied: 58.1")가 난다. 측정·통합 DB는 다시 만들거나 한 번만 `spring.flyway.out-of-order=true`로 적용한다. V58.1은 V59~V62와 순서 의존이 없어 어느 쪽이든 결과가 같다.
+- 테스트: `NotificationLegacySqlTest`가 모든 마이그레이션을 적용한 DB에서 origin/dev의 `coalesceRefresh`·`coalesceQueue` 원문 SQL을 두 번씩 실행해 합쳐짐(PENDING 1건)을 확인한다. 같은 매장에 앱 몫 작업이 있어도 겹치지 않는다.
+
+### M1. 연결을 옮긴 직후·죽은 연결의 `NO_CONNECTION`
+
+- (a) emitter가 끝나거나 오류로 끊겨 이 앱에 그 회원 연결이 하나도 남지 않으면 연결 행을 바로 지운다(`NotificationCluster.disconnected`, 지운 사이 새로 연결됐으면 다시 등록). 테스트 `theRowGoesAwayWhenTheLastLocalConnectionCloses`.
+- (b) cluster를 켰을 때 NOTIFY를 가져간 앱에 로컬 연결이 없는데(쓰기 대상이 없거나 모두 닫힘) 다른 살아 있는 앱에 행이 있으면, `NO_CONNECTION`으로 끝내지 않고 작업을 PENDING으로 되돌리고(`NotificationJobProcessor.handOff`) 자기 행을 지운 뒤 `pg_notify`로 다른 앱을 깨운다. 시도 횟수는 그대로 두어 앱 사이를 오가도 최대 3회에서 끝난다. 테스트 `anAppWithoutTheConnectionHandsTheJobToTheAppThatHasIt`.
+- 한계(정정): **N2 재전송은 이 틈을 메우지 않는다.** 재전송은 구독할 때만 돈다. 회원이 이미 다시 연결한 뒤 생긴 작업을 이전 앱이 처리한 경우는 재전송 계기가 없다. (a)·(b)로 이 경우는 막았다. 남는 것은 **조용히 끊긴 연결**(모바일 네트워크 전환처럼 TCP가 알리지 않고 끊긴 경우)이다. 쓰기가 실패할 때까지 emitter가 남아 쓰기가 성공(`SENT`)으로 보이고, 행도 하트비트로 갱신된다. 이것은 N3(확인이 없으면 3초 뒤 웹 푸시)와, 다시 연결할 때의 N2 재전송으로만 보완된다.
+
+### M2. 하트비트를 전용 스레드로
+
+- 기본 스케줄러(스레드 1개)는 알림톡 동기 HTTP 발송 등과 같이 쓴다. 하트비트가 15초 넘게 밀리면 이 앱 회원이 "연결 없음"으로 보인다. `@Scheduled`를 빼고 `NotificationCluster.start()`가 만드는 전용 스레드 `notification-heartbeat`에서 5초마다 돈다(켜져 있을 때만). 예외는 모두 잡아 예약이 멈추지 않게 했다. 테스트 `heartbeatsRunOnTheirOwnThreadAndShutdownRemovesTheRows`.
+
+### L7. 정상 종료 때 행 삭제
+
+- `@PreDestroy`에서 이 앱의 행을 모두 지운다. 재시작한 앱 회원의 NOTIFY가 15초 만료를 기다리지 않고 "연결 없음"(N3면 즉시 푸시)이나 다시 연결한 앱으로 간다. 같은 테스트에서 확인.

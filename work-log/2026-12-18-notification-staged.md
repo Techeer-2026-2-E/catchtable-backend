@@ -76,3 +76,26 @@
 - 확인은 "보이는 탭이 받았다/서비스 워커가 띄웠다"까지다. 사용자가 실제로 읽었는지는 알 수 없다.
 - 알림톡은 호출만 대상이다(기존 범위). 다른 알림은 웹 푸시가 마지막 단계다.
 - 끈 서버에서도 확인 API는 확인 시각을 기록한다(전달에는 영향 없음).
+
+## 2026-12-18 정정: 독립 검토 반영 (M3, M4, L6)
+
+### M3. 끄거나 켠 앱·끈 앱이 섞일 때 보류 단계
+
+- 끈 앱은 기동할 때 남은 보류를 푼다(`NotificationStages.releaseHeldWhenDisabled`, W3의 `clearWhenDisabled`와 같은 방식): PENDING PUSH의 `not_before`를 NULL로, 보류(9999-12-31) 호출 알림톡의 `next_attempt_at`을 지금으로. 끈 앱이 NOTIFY 결과를 기록할 때도 그 알림의 보류 PUSH·알림톡을 바로 푼다. PUSH 결과를 기록할 때도 보류 알림톡을 바로 푼다. 이렇게 하면 끈 앱이 처리한 알림은 기존 동시 발송과 같다(푸시는 SSE 결과 직후, 알림톡은 즉시).
+- 섞인 경우 정리:
+  - 켠 앱이 저장 → 끈 앱이 SSE 처리: 보류가 풀려 바로 푸시·알림톡(확인 대기 없음).
+  - 끈 앱이 저장(보류 없음) → 켠 앱이 처리: 기존 동시 발송 그대로.
+  - 확인 API를 끈 앱이 받으면 기록만 하고 취소하지 않는다(켠 앱이 받으면 취소). 단계 조회(`isAcked`)는 켠 앱에서만 한다.
+  - 섞인 상태는 롤링 배포 동안만으로 보고, 한쪽으로 맞춘 뒤 측정한다.
+- 대가: 끈 상태에서도 NOTIFY·PUSH 결과를 기록할 때 인덱스를 타는 UPDATE가 1~2문장 늘었다(대부분 0행). 동작은 그대로다(끈 상태 테스트 전부 통과).
+- 테스트: `aSwitchedOffAppReleasesHeldStages`(기동 해제), `aSwitchedOffAppReleasesTheHeldPushWhenItRecordsTheSseResult`(결과 기록 해제).
+
+### M4. 푸시 레인 깨우기, 호출 상한
+
+- 다음 단계 시각을 정한 TX가 커밋되면 PUSH 레인을 그 시각에 깨운다(`wakePushAfterCommit`, 바로면 즉시, 3초 뒤면 전용 타이머 스레드). 연결 없음 → 즉시 푸시가 1초 안전망을 기다리지 않고, 3초 창도 3~4초가 아니라 3초다(안전망은 그대로 남아 신호를 놓치면 1초 안에 처리). 테스트: `withoutAConnectionThePushGoesAtOnceAndTheAlimtalkThirtySecondsLater`가 수동 깨우기 없이 SENT가 되는지 본다.
+- **호출(`WAITING_CALLED`)은 생성 + 3초 상한을 넣었다.** 호출 PUSH는 처음부터 `not_before = 생성 + 3초`로 저장하고, SSE 결과가 더 이른 시각을 정하면 그쪽(`least`)을 쓴다. W1 폭주로 NOTIFY 레인이 밀려도 호출 웹 푸시는 3초 안에 출발하고, 알림톡은 그 뒤 +30초다. 이유: 호출은 시간 제한(호출 만료)이 있는 유일한 알림이라 SSE 적체를 기다리면 의미가 없다. 대가로 NOTIFY가 3초 넘게 밀리면 SSE와 푸시가 둘 다 갈 수 있다(같은 tag로 한 번만 표시). 다른 알림(`WAITING_REGISTERED` 등)은 SSE 결과를 기다린다. 테스트 `aCallPushGoesThreeSecondsAfterCreationEvenIfTheSseIsStuck`(앞선 NOTIFY를 붙잡아 둔 채 3초에 SENT).
+- 측정 해석: 호출 외 알림의 "생성→푸시" 지연은 NOTIFY 레인 적체를 포함한다.
+
+### L6. 확인 API의 회원 식별 (한계)
+
+- ack는 `(id, member_id)`로 소유권을 확인하지만 회원 식별은 기존과 같은 `X-Member-Id` 헤더라 위조하면 남의 알림을 확인 처리해 푸시·알림톡을 막을 수 있다. 같은 헤더로 더 큰 일도 할 수 있어 새 권한은 아니다. N2로 이벤트 id가 순번(알림함 id)이 되어 추측이 쉬워졌다. 푸시 본문의 `memberId`는 구독 브라우저용으로 암호화된다. JWT를 도입할 때 서비스 워커 ack는 `memberId` 대신 알림별 토큰으로 바꿔야 한다.
