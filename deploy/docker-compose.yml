@@ -70,6 +70,8 @@ services:
       # 예약 가능 조회 캐시. 최대 2초 전 값을 줄 수 있다. Redis가 끊기면 DB로 계산한다. 끄려면 .env에 false.
       AVAILABILITY_CACHE_ENABLED: ${AVAILABILITY_CACHE_ENABLED:-true}
       AVAILABILITY_CACHE_URI: redis://redis:6379/0
+      # 평소에도 앱 안의 사본(최대 2초)을 Redis보다 먼저 읽는다. 무효화는 모든 앱의 사본에 약 0.1초 안에 닿는다. 기본은 꺼짐.
+      AVAILABILITY_CACHE_LOCAL_FIRST_ENABLED: ${AVAILABILITY_CACHE_LOCAL_FIRST_ENABLED:-false}
       # 예약 가능 시간 계산 전용 조회 풀. 켜면 위 Hikari 12개를 쓰기 8 + 조회 4로 나눈다(SIZE 0은 1/3). 기본은 단일 풀.
       AVAILABILITY_READ_POOL_ENABLED: ${AVAILABILITY_READ_POOL_ENABLED:-false}
       AVAILABILITY_READ_POOL_SIZE: ${AVAILABILITY_READ_POOL_SIZE:-0}

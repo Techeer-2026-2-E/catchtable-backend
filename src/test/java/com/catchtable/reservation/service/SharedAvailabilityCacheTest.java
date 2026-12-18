@@ -38,8 +38,63 @@ class SharedAvailabilityCacheTest {
     private final LocalDate day=LocalDate.of(2031,1,2);
 
     private AvailabilityCache cache(int permits,Duration wait) {
+        return cache(permits,wait,false);
+    }
+
+    private AvailabilityCache cache(int permits,Duration wait,boolean localFirst) {
         return new AvailabilityCache(redis,source,JsonMapper.builder().addModule(new JavaTimeModule()).build(),
-                db,meters,clock,true,"test:",permits,wait,null);
+                db,meters,clock,true,"test:",permits,wait,null,localFirst);
+    }
+
+    private static final String JSON="""
+            {"storeId":1,"date":"2031-01-02","partySize":2,"slots":[{"reservationStartAt":"2031-01-02T12:00:00+09:00","availableTableCount":3,"available":true}]}
+            """;
+
+    private void redisUp(List<?> lookup) {
+        when(db.queryForObject("SELECT enable_availability_tracking()",Boolean.class)).thenReturn(true);
+        var session=new RedisEndpoint.Session(UUID.randomUUID(),commands);
+        doAnswer(call->((Function)call.getArgument(0)).apply(session)).when(redis).use(any());
+        when(commands.eval(anyString(),eq(ScriptOutputType.MULTI),any(String[].class),any(String[].class))).thenReturn((List)lookup);
+    }
+
+    @Test void localFirstServesARedisHitLocallyNoLongerThanItsRedisTtl() {
+        var first=cache(1,Duration.ofMillis(50),true);
+        redisUp(List.of("pinned",JSON,1500L));
+        first.startTracking();
+        first.get(1,day,2);
+        clock.advance(Duration.ofMillis(1499));
+        assertThat(first.get(1,day,2).slots()).hasSize(1);
+        verify(redis,times(1)).use(any());
+        assertThat(meters.get("availability.cache.local.hit").counter().count()).isEqualTo(1);
+        assertThat(meters.get("availability.cache.local.miss").counter().count()).isEqualTo(1);
+        clock.advance(Duration.ofMillis(1));
+        first.get(1,day,2);
+        verify(redis,times(2)).use(any());
+        verifyNoInteractions(source);
+    }
+
+    @Test void localFirstKeepsValuesItComputedOnARedisMiss() {
+        var first=cache(1,Duration.ofMillis(50),true);
+        redisUp(List.of("pinned","",-2L));
+        first.startTracking();
+        when(source.cacheableDay(eq(1L),eq(day),eq(2),any())).thenReturn(twoSeconds(response(1L,day)));
+        first.get(1,day,2);
+        first.get(1,day,2);
+        verify(source,times(1)).cacheableDay(eq(1L),eq(day),eq(2),any());
+        assertThat(first.cachedLocally(1,day,2)).isTrue();
+        clock.advance(Duration.ofSeconds(2));
+        assertThat(first.cachedLocally(1,day,2)).isFalse();
+    }
+
+    // Off: the lookup now also returns the TTL, but a Redis hit is still never kept locally.
+    @Test void withoutLocalFirstEveryReadStillGoesToRedis() {
+        redisUp(List.of("pinned",JSON,1500L));
+        cache.startTracking();
+        cache.get(1,day,2);
+        cache.get(1,day,2);
+        verify(redis,times(2)).use(any());
+        assertThat(cache.cachedLocally(1,day,2)).isFalse();
+        assertThat(meters.find("availability.cache.local.miss").counter()).isNull();
     }
 
     @Test void jsonHitPreservesTheSeoulOffset() {
