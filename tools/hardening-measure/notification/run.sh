@@ -12,13 +12,15 @@ while :; do hm=$(TZ=Asia/Seoul date +%H%M); [ "$hm" -ge 2354 ] || [ "$hm" -le 00
 out=../results/notification/raw/$jar-$sw/${n}app-r$rep; rm -rf "$out"; mkdir -p "$out"
 base; fresh notification; apps "$jar" "$n" cth_run "$sw"
 cp "switches/$sw.loadgen" "$out/" 2>/dev/null || true # 부하 생성기 추가 옵션(-ack)
-meta "$out" notification "$jar" "$sw" "$n" "scenes=connected-10,connected-100,connected-500,churn-100,offline-100 rep=$rep" "$jar-$sw-${n}app-r$rep"
+meta "$out" notification "$jar" "$sw" "$n" "scenes=${SCENES:-connected-10 connected-100 connected-500 churn-100 offline-100} rep=$rep" "$jar-$sw-${n}app-r$rep"
 set_run "$jar-$sw-${n}app-r$rep"
 pg_sampler_start "$out/pg.txt" "SELECT extract(epoch FROM clock_timestamp()),
   coalesce(extract(epoch FROM clock_timestamp()-min(created_at)),0), count(*),
   (SELECT count(*) FROM pg_stat_activity WHERE datname='cth_run' AND state='active' AND application_name LIKE 'cth-app-%')
   FROM notification_job WHERE status IN ('PENDING','PROCESSING')"
+# SCENES="connected-100 churn-100"처럼 주면 그 장면만 돈다(기본은 다섯 장면 모두)
 scene() { # <이름> <매장> <인원> <호출> <간격> <mode>
+  [ -z "${SCENES:-}" ] || [[ " $SCENES " == *" $1 "* ]] || return 0
   echo "$1 $(python3 -c 'import time;print(time.time())')" >> "$out/scenes.txt"
   tool eclipse-temurin:21-jre ./loadgen/loadgen notify -base http://cth-lb -store "$2" -owner "$2" -members $(($2*1000+1)) \
     -n "$3" -calls "$4" -interval "$5" -mode "$6" $(cat "switches/$sw.loadgen" 2>/dev/null) -out "$out/$1.jsonl" 2> "$out/$1.err" || echo "$1 loadgen exit=$?" >> "$out/meta.txt"
