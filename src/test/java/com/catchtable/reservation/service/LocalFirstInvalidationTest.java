@@ -53,13 +53,14 @@ class LocalFirstInvalidationTest {
     @Autowired ObjectMapper json;
     @Autowired Clock clock;
     @Autowired DataSource pool;
+    @Autowired io.lettuce.core.resource.ClientResources resources;
     private PaymentTestData data;
     private Long owner;
     private Long store;
 
     private AvailabilityCache app(boolean localFirst) {
         return new AvailabilityCache(redis, source, json, jdbc, new SimpleMeterRegistry(), clock, true, PREFIX,
-                0, Duration.ofMillis(100), pool, localFirst);
+                0, Duration.ofMillis(100), pool, localFirst, false, Duration.ofSeconds(5));
     }
 
     @BeforeEach
@@ -147,6 +148,42 @@ class LocalFirstInvalidationTest {
         assertThat(storeGeneration()).isEqualTo(marked);
         assertThat(off.cachedLocally(store, DAY, 2)).isFalse();
         assertThat(jdbc.queryForObject("SELECT seq FROM availability_cache_cursor WHERE consumer = 'redis'", Long.class)).isEqualTo(position);
+    }
+
+    // R3 with a Redis that refuses connections and the real DB: an expired copy answers while it is still valid, but
+    // once a change has been published and drained the copy is gone and cannot come back as a stale answer.
+    @Test
+    void anInvalidatedCopyIsNotServedStaleDuringARedisOutage() {
+        var at = new MovingClock(NOW.toInstant());
+        var meters = new SimpleMeterRegistry();
+        try (var down = new RedisEndpoint(resources, "redis://127.0.0.1:1", Duration.ofMillis(150), "")) {
+            var app = new AvailabilityCache(down, source, json, jdbc, meters, at, true, PREFIX,
+                    0, Duration.ofMillis(100), pool, true, true, Duration.ofSeconds(5));
+            app.startTracking();
+            app.drain();
+            assertThat(app.get(store, DAY, 2).slots().getFirst().availableTableCount()).isEqualTo(1);
+
+            at.advance(Duration.ofSeconds(2));
+            app.drain();
+            assertThat(app.get(store, DAY, 2).slots().getFirst().availableTableCount()).isEqualTo(1);
+            assertThat(meters.get("availability.cache.stale.served").counter().count()).isEqualTo(1);
+            await().atMost(Duration.ofSeconds(3)).until(() -> meters.find("availability.cache.stale.refresh").counter() != null);
+
+            at.advance(Duration.ofSeconds(2)); // the refreshed copy has expired too
+            jdbc.update("INSERT INTO store_table (store_id, table_number, capacity, status) VALUES (?, 2, 4, 'ACTIVE')", store);
+            app.drain(); // publishes and evicts while Redis is still down
+            assertThat(app.get(store, DAY, 2).slots().getFirst().availableTableCount()).isEqualTo(2);
+            assertThat(meters.get("availability.cache.stale.served").counter().count()).isEqualTo(1);
+        }
+    }
+
+    private static final class MovingClock extends Clock {
+        private volatile java.time.Instant now;
+        MovingClock(java.time.Instant now) { this.now = now; }
+        void advance(Duration by) { now = now.plus(by); }
+        @Override public ZoneId getZone() { return ZoneId.of("Asia/Seoul"); }
+        @Override public Clock withZone(ZoneId zone) { return this; }
+        @Override public java.time.Instant instant() { return now; }
     }
 
     // Earlier writes (fixtures, other tests) are published and consumed first, so only this test's change is left.
