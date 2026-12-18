@@ -137,7 +137,7 @@ def start_of(run, topic):
 def render(topic, run):
     t = start_of(run, topic); a, b = window(topic)
     run_id = next(l.split('=', 1)[1] for l in open(f'{run}/meta.txt').read().split('\n') if l.startswith('run_id='))
-    pdir = f'{run}/panels-slide' if SLIDE else f'{run}/panels'
+    pdir = (f'{run}/panels-slide' if SLIDE else f'{run}/panels') + (f"-{os.environ['SCENE']}" if os.environ.get('SCENE') else '')  # 장면 창은 따로 둔다
     os.makedirs(pdir, exist_ok=True)
 
     def one(i, src, pid):
@@ -161,7 +161,7 @@ if __name__ == '__main__':
         print('axis', {f'{i + 1:02d}': v for i, v in axis.items()}, flush=True)  # 기본은 패널이 다 있는 회차를 건너뛴다(Y축을 바꿨으면 REDO=1)
     for run in sys.argv[2:]:
         run = run.rstrip('/')
-        pdir = f'{run}/panels-slide' if SLIDE else f'{run}/panels'
+        pdir = (f'{run}/panels-slide' if SLIDE else f'{run}/panels') + (f"-{os.environ['SCENE']}" if os.environ.get('SCENE') else '')  # 장면 창은 따로 둔다
         if not redo and len([f for f in os.listdir(pdir) if f.endswith('.png')] if os.path.isdir(pdir) else []) == len(PANELS[topic]):
             continue
         render(topic, run)
