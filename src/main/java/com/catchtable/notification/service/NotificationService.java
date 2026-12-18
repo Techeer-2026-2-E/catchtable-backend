@@ -42,7 +42,7 @@ public class NotificationService {
 
         SseTransportConfiguration.onSubscriptionReady(() -> {
             emitterRepository.save(memberId, emitter);
-            cluster.register(memberId); // 다른 앱이 만든 이 수신자의 작업을 이 앱이 가져가게 한다
+            cluster.registerSoon(memberId); // 다른 앱이 만든 이 수신자의 작업을 이 앱이 가져가게 한다. DB는 갱신 스레드가 쓴다
             replayer.replayAsync(memberId, lastEventId, emitter); // 실시간 대상에 들어간 뒤라 그 사이 알림도 빠지지 않는다
         }, remove);
         var connect = SseEmitter.event();
