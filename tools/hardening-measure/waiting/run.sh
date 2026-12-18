@@ -53,6 +53,12 @@ pooled=$(for i in $(seq 1 "$n"); do docker logs cth-app-$i 2>&1 | grep -c "Conne
 if [ "$stuck" != 0 ] || [ "${pooled:-0}" != 0 ]; then # 접수표가 남았거나 풀이 고갈됐으면 스레드 덤프 3번(3초 간격)
   echo "stuck_receipts=$stuck pool_timeouts=$pooled" >> "$out/meta.txt"
   for k in 1 2 3; do for i in $(seq 1 "$n"); do docker kill -s QUIT cth-app-$i >/dev/null 2>&1; done; sleep 3; done
+  # 가상 스레드 스택은 SIGQUIT 덤프에 없다. 앱 이미지(JRE)에 jcmd가 없어 같은 PID 공간의 JDK 컨테이너에서 붙는다.
+  for i in $(seq 1 "$n"); do
+    docker run --rm --label $LABEL --pid container:cth-app-$i eclipse-temurin:21-jdk \
+      jcmd 1 Thread.dump_to_file -overwrite -format=json /tmp/vthreads.json > "$out/app-$i.vthreads.jcmd.log" 2>&1 &&
+    docker cp cth-app-$i:/tmp/vthreads.json "$out/app-$i.vthreads.json" >> "$out/app-$i.vthreads.jcmd.log" 2>&1 || true
+  done
   for i in $(seq 1 "$n"); do docker logs --since 15s cth-app-$i > "$out/app-$i.threads.log" 2>&1 || true; done
 fi
 pg_sampler_stop
