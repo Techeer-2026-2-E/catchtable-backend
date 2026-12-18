@@ -33,11 +33,13 @@ public class ReceiptRegistration {
     private final Clock clock;
     private final long leaseMs;
     private final long admissionPriorityMs;
+    private final boolean bulk;
 
     public ReceiptRegistration(ReceiptWorkRepository work,StoreRepository stores,WaitingRepository waitingRows,
                                WaitingService waitings,Clock clock,@Value("${waiting.dispatch.lease-ms:5000}") long leaseMs,
-            @Value("${waiting.dispatch.admission-priority-ms:1800}") long admissionPriorityMs) {
-        this.admissionPriorityMs=admissionPriorityMs;
+            @Value("${waiting.dispatch.admission-priority-ms:1800}") long admissionPriorityMs,
+            @Value("${waiting.dispatch.bulk.enabled:false}") boolean bulk) {
+        this.admissionPriorityMs=admissionPriorityMs;this.bulk=bulk;
         if(leaseMs<1 || admissionPriorityMs<0 || admissionPriorityMs>3000) throw new IllegalArgumentException("Invalid registration lease");
         this.work=work;this.stores=stores;this.waitingRows=waitingRows;this.waitings=waitings;this.clock=clock;this.leaseMs=leaseMs;
     }
@@ -91,11 +93,18 @@ public class ReceiptRegistration {
         waitingRows.findByStoreIdAndWaitingDateAndMemberIdInAndStatusIn(lane.storeId(),lane.day(),members,WaitingStatus.ACTIVE)
                 .forEach(w -> existing.put(w.getMember().getId(),w));
         int next = waitingRows.findMaxWaitNumber(lane.storeId(),lane.day());
+        var fresh = registering.stream().filter(r -> !existing.containsKey(r.member())).toList();
+        // A single row (including the one-by-one fallback) keeps the per-row JPA path.
+        var created = bulk && fresh.size()>1
+                ? waitings.registerAcceptedNumbers(store,lane.day(),fresh.stream().map(ReceiptWorkRepository.Work::member).toList(),
+                        fresh.stream().map(ReceiptWorkRepository.Work::party).toList(),next+1)
+                : null;
         var ids = new ArrayList<Long>(registering.size());
         for (var row : registering) {
             var active = existing.get(row.member());
             if (active!=null && active.getPartyCount()!=row.party()) throw new BusinessException(ErrorCode.DUPLICATE_ACTIVE_WAITING);
-            ids.add(active==null ? waitings.registerAcceptedNumber(row.member(),store,lane.day(),row.party(),++next) : active.getId());
+            ids.add(active!=null ? active.getId() : created!=null ? created.get(row.member())
+                    : waitings.registerAcceptedNumber(row.member(),store,lane.day(),row.party(),++next));
         }
         work.bindRegistrations(registering,ids,claim.token());
         return true;

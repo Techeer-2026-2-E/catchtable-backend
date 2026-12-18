@@ -142,6 +142,17 @@ public class WaitingBatchRepository {
                 array("uuid", entries.stream().map(Map.Entry::getValue).toList()));
     }
 
+    // New waiting rows in one statement. Column defaults match a freshly created Waiting entity.
+    public List<Long> insertWaitings(long storeId, LocalDate day, List<Long> members, List<Integer> parties, int firstNumber) {
+        return jdbc.queryForList("""
+                INSERT INTO waiting(member_id,store_id,waiting_date,party_count,wait_number,queue_order,status,created_at,updated_at)
+                SELECT i.member_id,?,?,i.party_count,?+i.n-1,?+i.n-1,'WAITING',clock_timestamp(),clock_timestamp()
+                FROM unnest(?::bigint[],?::int[]) WITH ORDINALITY AS i(member_id,party_count,n) ORDER BY i.n
+                RETURNING id
+                """, Long.class, storeId, day, firstNumber, firstNumber,
+                array("bigint", members), array("int4", parties));
+    }
+
     private static SqlArrayValue array(String type, Collection<?> values) {
         return new SqlArrayValue(type, values.toArray());
     }
