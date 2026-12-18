@@ -22,6 +22,7 @@ import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.function.Function;
 import static org.assertj.core.api.Assertions.*;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
@@ -42,8 +43,110 @@ class SharedAvailabilityCacheTest {
     }
 
     private AvailabilityCache cache(int permits,Duration wait,boolean localFirst) {
+        return cache(permits,wait,localFirst,false);
+    }
+
+    private AvailabilityCache cache(int permits,Duration wait,boolean localFirst,boolean stale) {
         return new AvailabilityCache(redis,source,JsonMapper.builder().addModule(new JavaTimeModule()).build(),
-                db,meters,clock,true,"test:",permits,wait,null,localFirst);
+                db,meters,clock,true,"test:",permits,wait,null,localFirst,stale,Duration.ofSeconds(5));
+    }
+
+    // R3: while Redis is down an expired local copy answers for up to 5s more, and one background refresh replaces it.
+    private AvailabilityCache staleOnOutage() {
+        var stale=cache(1,Duration.ofMillis(50),true,true);
+        when(db.queryForObject("SELECT enable_availability_tracking()",Boolean.class)).thenReturn(true);
+        stale.startTracking();
+        when(redis.use(any())).thenThrow(new RedisException("disconnected"));
+        return stale;
+    }
+
+    private double counted(String name) {
+        var counter=meters.find(name).counter();
+        return counter==null ? 0 : counter.count();
+    }
+
+    @Test void staleOnOutageNeedsTheLocalFirstFeed() {
+        assertThatThrownBy(()->cache(1,Duration.ofMillis(50),false,true)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void justExpiredCopyIsServedWhileOneBackgroundRefreshReplacesIt() throws Exception {
+        var stale=staleOnOutage();
+        var old=response(1L,day);
+        var refreshed=new AvailabilityResponse(1L,day,2,List.of(new AvailabilityResponse.Slot(day.atTime(12,0).atZone(SEOUL).toOffsetDateTime(),1L,true)));
+        var release=new CountDownLatch(1);
+        when(source.cacheableDay(eq(1L),eq(day),eq(2),any())).thenReturn(twoSeconds(old)).thenAnswer(c->{
+            release.await(5,TimeUnit.SECONDS);
+            return twoSeconds(refreshed);
+        });
+        stale.get(1,day,2);
+        clock.advance(Duration.ofSeconds(2));
+        stale.drain();
+        // The refresh is held, so every caller in the meantime gets the old copy at once and no second refresh starts.
+        assertThat(stale.get(1,day,2)).isEqualTo(old);
+        assertThat(stale.get(1,day,2)).isEqualTo(old);
+        assertThat(counted("availability.cache.stale.served")).isEqualTo(2);
+        release.countDown();
+        await().atMost(Duration.ofSeconds(3)).until(()->counted("availability.cache.stale.refresh")==1);
+        assertThat(stale.get(1,day,2)).isEqualTo(refreshed);
+        verify(source,times(2)).cacheableDay(eq(1L),eq(day),eq(2),any());
+        assertThat(counted("availability.cache.busy")).isZero();
+    }
+
+    @Test void staleWindowEndsAtFiveSecondsAndAFailedRefreshKeepsTheCopyUntilThen() {
+        var stale=staleOnOutage();
+        var old=response(1L,day);
+        when(source.cacheableDay(eq(1L),eq(day),eq(2),any())).thenReturn(twoSeconds(old)).thenThrow(new IllegalStateException("db down"));
+        stale.get(1,day,2);
+        Instant expired=clock.instant().plusSeconds(2);
+        clock.set(expired.plusSeconds(5).minusMillis(1));
+        stale.drain();
+        assertThat(stale.get(1,day,2)).isEqualTo(old);
+        await().atMost(Duration.ofSeconds(3)).until(()->counted("availability.cache.stale.refresh.failure")==1);
+        assertThat(stale.get(1,day,2)).isEqualTo(old);
+        clock.set(expired.plusSeconds(5));
+        stale.drain();
+        assertThatThrownBy(()->stale.get(1,day,2)).isInstanceOf(IllegalStateException.class);
+        assertThat(counted("availability.cache.stale.served")).isEqualTo(2);
+    }
+
+    @Test void noStaleCopyWhenTheInvalidationFeedIsNotCurrent() {
+        var stale=staleOnOutage();
+        when(source.cacheableDay(eq(1L),eq(day),eq(2),any())).thenReturn(twoSeconds(response(1L,day)));
+        stale.drain();
+        stale.get(1,day,2);
+        clock.advance(Duration.ofMillis(2500)); // feed last read 2.5s ago, e.g. the DB is unreachable too
+        stale.get(1,day,2);
+        verify(source,times(2)).cacheableDay(eq(1L),eq(day),eq(2),any());
+        assertThat(counted("availability.cache.stale.served")).isZero();
+    }
+
+    @Test void redisUpNeverServesAnExpiredCopy() {
+        var stale=cache(1,Duration.ofMillis(50),true,true);
+        redisUp(List.of("pinned","",-2L));
+        when(db.queryForObject(contains("availability_cache_cursor"),eq(Long.class))).thenReturn(0L);
+        stale.startTracking();
+        when(source.cacheableDay(eq(1L),eq(day),eq(2),any())).thenReturn(twoSeconds(response(1L,day)));
+        stale.get(1,day,2);
+        clock.advance(Duration.ofSeconds(2));
+        stale.drain();
+        stale.get(1,day,2);
+        verify(source,times(2)).cacheableDay(eq(1L),eq(day),eq(2),any());
+        assertThat(counted("availability.cache.stale.served")).isZero();
+    }
+
+    // Off (the default): at expiry the copy is gone, exactly as before.
+    @Test void withoutStaleOnOutageAnExpiredCopyIsRecomputed() {
+        var local=cache(1,Duration.ofMillis(50),true,false);
+        when(db.queryForObject("SELECT enable_availability_tracking()",Boolean.class)).thenReturn(true);
+        local.startTracking();
+        when(redis.use(any())).thenThrow(new RedisException("disconnected"));
+        when(source.cacheableDay(eq(1L),eq(day),eq(2),any())).thenReturn(twoSeconds(response(1L,day)));
+        local.get(1,day,2);
+        clock.advance(Duration.ofSeconds(2));
+        local.drain();
+        local.get(1,day,2);
+        verify(source,times(2)).cacheableDay(eq(1L),eq(day),eq(2),any());
+        assertThat(meters.find("availability.cache.stale.served").counter()).isNull();
     }
 
     private static final String JSON="""
