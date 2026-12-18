@@ -31,6 +31,7 @@ public class NotificationJobRecorder {
     private final NotificationJobWorker worker;
     private final ObjectMapper objectMapper;
     private final WebPushProperties webPushProperties;
+    private final NotificationCluster cluster;
     private final Clock clock;
 
     // 고객 알림 6종 → NOTIFY (푸시 대상이면 PUSH도), 점주 목록 갱신 → REFRESH
@@ -112,6 +113,9 @@ public class NotificationJobRecorder {
     private void wakeAfterCommit(int saved, NotificationJobKind kind) {
         if (saved == 0) {
             return;
+        }
+        if (kind != NotificationJobKind.PUSH) {
+            cluster.signal(kind); // 수신자 연결이 다른 앱에 있으면 그 앱이 깨어나 가져간다 (꺼져 있으면 아무것도 안 함)
         }
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override

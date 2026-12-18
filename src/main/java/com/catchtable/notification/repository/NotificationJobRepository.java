@@ -63,7 +63,7 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
     @Query(value = """
             insert into notification_job (kind, store_id, status, created_at)
             values ('REFRESH', :storeId, 'PENDING', :now)
-            on conflict (store_id) where kind = 'REFRESH' and status = 'PENDING'
+            on conflict (store_id) where kind = 'REFRESH' and status = 'PENDING' and instance_id is null
             do update set created_at = notification_job.created_at
             """, nativeQuery = true)
     int coalesceRefresh(@Param("storeId") Long storeId,
@@ -75,12 +75,41 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
     @Query(value = """
             insert into notification_job (kind, store_id, waiting_date, status, created_at)
             values ('QUEUE', :storeId, :waitingDate, 'PENDING', :now)
-            on conflict (store_id, waiting_date) where kind = 'QUEUE' and status = 'PENDING'
+            on conflict (store_id, waiting_date) where kind = 'QUEUE' and status = 'PENDING' and instance_id is null
             do update set created_at = notification_job.created_at
             """, nativeQuery = true)
     int coalesceQueue(@Param("storeId") Long storeId,
                             @Param("waitingDate") LocalDate waitingDate,
                             @Param("now") OffsetDateTime now);
+
+    // 연결이 다른 앱에 있는 점주 갱신을 그 앱 몫으로 만든다. created_at은 원래 작업 시각 (지연 측정 기준)
+    @Transactional
+    @Modifying
+    @Query(value = """
+            insert into notification_job (kind, store_id, instance_id, status, created_at)
+            values ('REFRESH', :storeId, :instanceId, 'PENDING', :createdAt)
+            on conflict (store_id, instance_id)
+                where kind = 'REFRESH' and status = 'PENDING' and instance_id is not null
+            do nothing
+            """, nativeQuery = true)
+    int insertRefreshForInstance(@Param("storeId") Long storeId,
+                                 @Param("instanceId") String instanceId,
+                                 @Param("createdAt") OffsetDateTime createdAt);
+
+    // 연결이 다른 앱에 있는 손님 순번을 그 앱 몫으로 만든다. 순번은 그 앱이 보낼 때 다시 조회한다
+    @Transactional
+    @Modifying
+    @Query(value = """
+            insert into notification_job (kind, store_id, waiting_date, instance_id, status, created_at)
+            values ('QUEUE', :storeId, :waitingDate, :instanceId, 'PENDING', :createdAt)
+            on conflict (store_id, waiting_date, instance_id)
+                where kind = 'QUEUE' and status = 'PENDING' and instance_id is not null
+            do nothing
+            """, nativeQuery = true)
+    int insertQueueForInstance(@Param("storeId") Long storeId,
+                               @Param("waitingDate") LocalDate waitingDate,
+                               @Param("instanceId") String instanceId,
+                               @Param("createdAt") OffsetDateTime createdAt);
 
     // ── 가져가기 (전송 스레드, 짧은 TX 안에서 호출) ─────────────
 
@@ -104,6 +133,41 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
                                         @Param("now") OffsetDateTime now,
                                         @Param("limit") int limit);
 
+    // 앱 간 전달(notification.cluster.enabled): lockClaimable에 수신자 위치 조건을 더한다.
+    // NOTIFY: 수신자 연결이 이 앱에 있거나 살아 있는 앱 어디에도 없을 때만. 다른 앱에만 있으면 그 앱이 가져간다.
+    // REFRESH·QUEUE: 원래 작업은 어느 앱이나, 앱별 작업은 그 앱만(그 앱이 죽었으면 아무 앱이나). PUSH는 조건 없음.
+    // 생존 판단은 DB 시각 기준 (앱마다 시계가 달라도 같은 판단)
+    @Query(value = """
+            select j.* from notification_job j
+            where j.kind in (:kinds)
+              and (j.status = 'PENDING' or (j.status = 'PROCESSING' and j.lease_until <= :now))
+              and (j.kind <> 'NOTIFY' or not exists (
+                  select 1 from notification_job p where p.kind = 'NOTIFY' and p.member_id = j.member_id
+                    and p.status in ('PENDING', 'PROCESSING') and p.id < j.id))
+              and (j.kind = 'NOTIFY' or not exists (
+                  select 1 from notification_job p where p.kind in ('QUEUE', 'REFRESH') and p.kind = j.kind
+                    and p.store_id = j.store_id and p.waiting_date is not distinct from j.waiting_date
+                    and p.instance_id is not distinct from j.instance_id
+                    and p.status in ('PENDING', 'PROCESSING') and p.id < j.id))
+              and (j.kind = 'PUSH'
+                or (j.kind = 'NOTIFY' and (
+                    exists (select 1 from notification_connection c where c.member_id = j.member_id
+                              and c.instance_id = :instanceId and c.seen_at > now() - interval '15 seconds')
+                    or not exists (select 1 from notification_connection c where c.member_id = j.member_id
+                              and c.seen_at > now() - interval '15 seconds')))
+                or (j.kind in ('REFRESH', 'QUEUE') and (
+                    j.instance_id is null or j.instance_id = :instanceId
+                    or not exists (select 1 from notification_connection c where c.instance_id = j.instance_id
+                              and c.seen_at > now() - interval '15 seconds'))))
+            order by j.id
+            limit :limit
+            for update of j skip locked
+            """, nativeQuery = true)
+    List<NotificationJob> lockClaimableRouted(@Param("kinds") Collection<String> kinds,
+                                              @Param("now") OffsetDateTime now,
+                                              @Param("limit") int limit,
+                                              @Param("instanceId") String instanceId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<NotificationJob> findByIdAndAttemptCountAndStatus(
             Long id, int attemptCount, NotificationJobStatus status);
@@ -118,13 +182,14 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
                             @Param("now") OffsetDateTime now, @Param("until") OffsetDateTime until);
 
     // 멈춘 REFRESH를 다시 가져갔을 때, 같은 매장에 새 PENDING이 있는지
-    boolean existsByKindAndStoreIdAndStatus(NotificationJobKind kind, Long storeId,
-                                            NotificationJobStatus status);
+    // 앱별 작업은 같은 앱 몫끼리만 비교한다 (instanceId null이면 원래 작업끼리)
+    boolean existsByKindAndStoreIdAndInstanceIdAndStatus(NotificationJobKind kind, Long storeId, String instanceId,
+                                                         NotificationJobStatus status);
 
     // 멈춘 QUEUE를 다시 가져갔을 때, 같은 매장·날짜에 새 PENDING이 있는지
-    boolean existsByKindAndStoreIdAndWaitingDateAndStatus(NotificationJobKind kind, Long storeId,
-                                                          LocalDate waitingDate,
-                                                          NotificationJobStatus status);
+    boolean existsByKindAndStoreIdAndWaitingDateAndInstanceIdAndStatus(NotificationJobKind kind, Long storeId,
+                                                                       LocalDate waitingDate, String instanceId,
+                                                                       NotificationJobStatus status);
 
     // ── 정리 ───────────────────────────────────────────────
 
