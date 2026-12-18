@@ -128,7 +128,7 @@ def notify_info():
     for r in subs:
         row = by_receipt.get(r.get('receipt') or '')
         if first and row and row.get('issued_epoch'):
-            b = buckets[int((float(row['issued_epoch']) - first) // 5) * 5]; b[0] += 1; b[1] += 1 if r.get('eventAnyAt') else 0
+            cell = buckets[int((float(row['issued_epoch']) - first) // 5) * 5]; cell[0] += 1; cell[1] += 1 if r.get('eventAnyAt') else 0
     info['event_any_by_issue_5s'] = {k: f'{v[1]}/{v[0]}' for k, v in sorted(buckets.items())}
     info['notify_drain_s'] = (int(meta['notify_drain_end']) - int(meta['load_start'])) if meta.get('notify_drain_end') else None
     info['prom_lane_wait_timeout'] = prom(f'sum(increase(waiting_dispatch_lane_wait_timeout_total{{{sel}}}[{w}]))')
