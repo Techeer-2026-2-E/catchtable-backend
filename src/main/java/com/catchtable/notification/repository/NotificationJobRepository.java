@@ -188,6 +188,12 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
                                               @Param("limit") int limit,
                                               @Param("instanceId") String instanceId);
 
+    // 가져간 작업을 보내지 않고 PENDING으로 되돌린다 (앱 간 전달: 수신자 연결이 다른 앱에 있음)
+    @Modifying
+    @Query(value = "update notification_job set status = 'PENDING', lease_until = null"
+            + " where id = :id and attempt_count = :attempt and status = 'PROCESSING'", nativeQuery = true)
+    int releaseClaim(@Param("id") long id, @Param("attempt") int attempt);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<NotificationJob> findByIdAndAttemptCountAndStatus(
             Long id, int attemptCount, NotificationJobStatus status);

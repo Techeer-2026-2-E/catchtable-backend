@@ -66,8 +66,12 @@ public class NotificationJobRecorder {
             if (isPushTarget(event) && webPushProperties.isEnabled()) {
                 if (stages.enabled()) {
                     // N3: SSE 결과가 기록될 때까지 보류. 그때 바로(연결 없음) 또는 3초 뒤(확인 대기)로 정해진다
-                    jobRepository.insertHeldPushIfAbsent(jobKey + ":PUSH", event.memberId(), event.type().name(),
-                            event.targetId(), callCount, payload, now, NotificationStages.HELD);
+                    // 호출은 SSE(NOTIFY 레인)가 밀려도 생성 + 3초에는 푸시 단계로 간다 (검토 M4)
+                    OffsetDateTime notBefore = event.type() == NotificationType.WAITING_CALLED
+                            ? now.plus(NotificationStages.SSE_ACK_WINDOW) : NotificationStages.HELD;
+                    int held = jobRepository.insertHeldPushIfAbsent(jobKey + ":PUSH", event.memberId(), event.type().name(),
+                            event.targetId(), callCount, payload, now, notBefore);
+                    if (held > 0 && notBefore != NotificationStages.HELD) stages.wakePushAfterCommit(notBefore);
                 } else {
                     int pushSaved = jobRepository.insertPushIfAbsent(
                             jobKey + ":PUSH", event.memberId(), event.type().name(), event.targetId(), callCount, payload, now);

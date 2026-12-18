@@ -73,6 +73,59 @@ class NotificationClusterTest {
         new PaymentTestData(jdbc).deleteStore(store, List.of(owner, member));
     }
 
+    // 검토 M1(a): 이 앱의 마지막 로컬 연결이 끊기면 연결 행을 바로 지운다
+    @Test
+    void theRowGoesAwayWhenTheLastLocalConnectionCloses() {
+        var emitter = new SseEmitter();
+        connectionsA.save(member, emitter);
+        appA.register(member);
+        appA.disconnected(member);
+        assertThat(registered(appA.instanceId())).isEqualTo(1); // 아직 연결이 남아 있다
+
+        connectionsA.delete(member, emitter);
+        appA.disconnected(member);
+        assertThat(registered(appA.instanceId())).isZero();
+    }
+
+    // 검토 M1(b): 행은 두 앱에 있지만 연결은 A에만 있다. B가 먼저 가져가도 NO_CONNECTION으로 끝내지 않고 A에 넘긴다
+    @Test
+    void anAppWithoutTheConnectionHandsTheJobToTheAppThatHasIt() {
+        appA.register(member);
+        appB.register(member); // 옮기기 전의 행이 남아 있다
+        connectionsA.save(member, new SseEmitter());
+        long id = enqueueNotify();
+        NotificationJob claimed = claim(processor(appB), NOTIFY).stream().filter(j -> j.getId() == id).findFirst().orElseThrow();
+
+        var writer = new SseConnectionWriter(connectionsB, Duration.ofSeconds(1), 4);
+        stops.add(writer::close);
+        var senderB = new NotificationJobSender(connectionsB,
+                mock(com.catchtable.notification.service.NotificationSettingService.class, invocation -> true),
+                mock(NotificationJobTargetQuery.class), new com.fasterxml.jackson.databind.ObjectMapper(),
+                Clock.systemDefaultZone(), writer, appB);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> senderB.sendNotify(claimed, () -> {}))
+                .isInstanceOf(NotificationJobSender.HandOff.class);
+
+        tx.executeWithoutResult(s -> processor(appB).handOff(claimed));
+        assertThat(status(id)).isEqualTo("PENDING");
+        assertThat(registered(appB.instanceId())).isZero();
+        assertThat(claimIds(processor(appB), NOTIFY)).doesNotContain(id);
+        assertThat(claimIds(processor(appA), NOTIFY)).contains(id);
+    }
+
+    // 검토 M2·L7: 갱신은 기본 스케줄러가 아닌 전용 스레드에서 돌고, 정상 종료하면 이 앱의 행을 지운다
+    @Test
+    void heartbeatsRunOnTheirOwnThreadAndShutdownRemovesTheRows() {
+        var connections = new SseEmitterRepository();
+        connections.save(member, new SseEmitter());
+        var app = new NotificationCluster(true, "test-C-" + suffix, jdbc, tx, connections, jobs);
+        app.start();
+        stops.add(app::shutdown);
+        await().atMost(Duration.ofSeconds(3)).until(() -> registered(app.instanceId()) == 1);
+
+        app.shutdown();
+        assertThat(registered(app.instanceId())).isZero();
+    }
+
     @Test
     void switchedOffIgnoresConnectionsOnOtherApps() {
         appA.register(member);
