@@ -32,9 +32,11 @@ import static org.mockito.Mockito.when;
 class NotificationBatchPushTest {
     final NotificationBatchRepository batches = mock(NotificationBatchRepository.class);
     final WebPushProperties push = mock(WebPushProperties.class);
+    final com.catchtable.notification.repository.NotificationRepository inbox =
+            mock(com.catchtable.notification.repository.NotificationRepository.class);
+    final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
     final NotificationJobRecorder recorder = new NotificationJobRecorder(mock(NotificationJobRepository.class), batches,
-            mock(NotificationJobWorker.class), new ObjectMapper().registerModule(new JavaTimeModule()), push,
-            mock(NotificationCluster.class), Clock.systemUTC());
+            mock(NotificationJobWorker.class), mapper, push, mock(NotificationCluster.class), Clock.systemUTC(), inbox);
 
     @BeforeEach void sync() { TransactionSynchronizationManager.initSynchronization(); }
     @AfterEach void clear() { TransactionSynchronizationManager.clearSynchronization(); }
@@ -64,5 +66,41 @@ class NotificationBatchPushTest {
         var call = com.catchtable.waiting.dto.WaitingCallNotification.of(1L, 2L, 3, "매장",
                 java.time.OffsetDateTime.now(), java.time.OffsetDateTime.now());
         assertThatThrownBy(() -> new CustomerNotificationBatch(List.of(call))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    // N2: 묶음으로 새로 저장한 알림함 id(RETURNING)와, 이미 있던 행이면 조회한 id를 NOTIFY·PUSH 본문 eventId로 쓴다
+    @Test
+    @SuppressWarnings("unchecked")
+    void withReplayTheEventIdIsTheInboxIdForNewAndExistingRows() throws Exception {
+        org.springframework.test.util.ReflectionTestUtils.setField(recorder, "replayEnabled", true);
+        when(push.isEnabled()).thenReturn(true);
+        var fresh = WaitingRegisteredPayload.event(5, UUID.randomUUID(), 10, 1, 1, "매장", LocalDate.of(2031, 2, 1));
+        var existing = WaitingRegisteredPayload.event(6, UUID.randomUUID(), 11, 2, 1, "매장", LocalDate.of(2031, 2, 1));
+        when(batches.insertInbox(anyList(), any())).thenReturn(Map.of(NotificationJobRecorder.inboxKeyOf(fresh), 41L));
+        when(inbox.findIdByMemberIdAndEventKey(6L, NotificationJobRecorder.inboxKeyOf(existing))).thenReturn(java.util.Optional.of(7L));
+        recorder.record(new CustomerNotificationBatch(List.of(fresh, existing)));
+        ArgumentCaptor<List<NotificationBatchRepository.Job>> notify = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<List<NotificationBatchRepository.Job>> pushed = ArgumentCaptor.forClass(List.class);
+        verify(batches).insertJobs(eq("NOTIFY"), notify.capture(), any());
+        verify(batches).insertJobs(eq("PUSH"), pushed.capture(), any());
+        assertThat(eventIds(notify.getValue())).containsExactly("41", "7");
+        assertThat(eventIds(pushed.getValue())).containsExactly("41", "7");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void withoutReplayTheEventIdStaysAUuid() throws Exception {
+        when(batches.insertInbox(anyList(), any())).thenReturn(Map.of("ignored", 41L));
+        recorder.record(new CustomerNotificationBatch(List.of(
+                WaitingRegisteredPayload.event(5, UUID.randomUUID(), 10, 1, 1, "매장", LocalDate.of(2031, 2, 1)))));
+        ArgumentCaptor<List<NotificationBatchRepository.Job>> notify = ArgumentCaptor.forClass(List.class);
+        verify(batches).insertJobs(eq("NOTIFY"), notify.capture(), any());
+        assertThat(UUID.fromString(eventIds(notify.getValue()).getFirst())).isNotNull();
+    }
+
+    private List<String> eventIds(List<NotificationBatchRepository.Job> jobs) throws Exception {
+        var ids = new java.util.ArrayList<String>();
+        for (var job : jobs) ids.add(mapper.readTree(job.payload()).get("eventId").asText());
+        return ids;
     }
 }
