@@ -15,7 +15,11 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.Semaphore;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 // NOTIFY, REFRESH·QUEUE, PUSH를 독립적으로 가져오고, 실제 연결 쓰기는 전용 풀에서 수행한다.
@@ -25,7 +29,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Component
 public class NotificationJobWorker {
 
-    private static final int NOTIFY_CONCURRENCY = 2;
+    private static final int NOTIFY_CONCURRENCY = 2; // 동시에 SSE를 쓰는 NOTIFY 수 (SSE 쓰기 풀 writes-per-lane보다 작게)
+    static final int NOTIFY_BATCH = 64;              // 가져가기·결과 기록 TX 한 번에 다루는 NOTIFY 수
     static final Duration LEASE = Duration.ofSeconds(30);
     static final int MAX_ATTEMPTS = 3;
     static final Duration DELIVERY_RETRY_DELAY = Duration.ofSeconds(2);
@@ -40,7 +45,6 @@ public class NotificationJobWorker {
     private final Lane fanoutLane;
     private final Lane pushLane;
     private final boolean safetyNetEnabled;
-    private final Semaphore notifySlots = new Semaphore(NOTIFY_CONCURRENCY);
     private final ExecutorService notifyDeliveries = Executors.newThreadPerTaskExecutor(
             Thread.ofVirtual().name("notification-delivery-", 0).factory());
 
@@ -99,26 +103,37 @@ public class NotificationJobWorker {
     // 작업 1개 전송 + 결과 기록. 예외가 나면 PROCESSING으로 남고, lease가 지나면 다시 시도된다
     private void process(NotificationJob job) {
         try {
-            Runnable checkClaim = new ClaimProgress(job);
-            switch (job.getKind()) {
-                case NOTIFY -> processor.complete(job.getId(), job.getAttemptCount(), sender.sendNotify(job, checkClaim));
-                case REFRESH, REFRESH_APP -> {
-                    var result = sender.sendRefresh(job, checkClaim);
-                    processor.completeFanout(job.getId(), job.getAttemptCount(), result.recipients(), result.sentCount());
-                }
-                case QUEUE, QUEUE_APP -> {
-                    var result = sender.sendQueue(job, checkClaim);
-                    processor.completeFanout(job.getId(), job.getAttemptCount(), result.recipients(), result.sentCount());
-                }
-                case PUSH -> processor.complete(job.getId(), job.getAttemptCount(), pushSender.send(job, checkClaim));
+            processOrThrow(job);
+        } catch (RuntimeException e) {
+            failed(job, e);
+        }
+    }
+
+    private void processOrThrow(NotificationJob job) {
+        Runnable checkClaim = new ClaimProgress(job);
+        switch (job.getKind()) {
+            case NOTIFY -> processor.complete(job.getId(), job.getAttemptCount(), sender.sendNotify(job, checkClaim));
+            case REFRESH, REFRESH_APP -> {
+                var result = sender.sendRefresh(job, checkClaim);
+                processor.completeFanout(job.getId(), job.getAttemptCount(), result.recipients(), result.sentCount());
             }
-        } catch (NotificationJobSender.HandOff e) {
+            case QUEUE, QUEUE_APP -> {
+                var result = sender.sendQueue(job, checkClaim);
+                processor.completeFanout(job.getId(), job.getAttemptCount(), result.recipients(), result.sentCount());
+            }
+            case PUSH -> processor.complete(job.getId(), job.getAttemptCount(), pushSender.send(job, checkClaim));
+        }
+    }
+
+    // 보내지 못한 작업: 다른 앱에 넘기기, 짧은 재시도, 그 밖은 lease 뒤 재시도
+    private void failed(NotificationJob job, RuntimeException failure) {
+        if (failure instanceof NotificationJobSender.HandOff) {
             try {
                 processor.handOff(job);
-            } catch (RuntimeException failed) {
-                log.warn("알림 작업을 다른 앱에 넘기지 못함, lease 뒤 다시 시도 jobId={}", job.getId(), failed);
+            } catch (RuntimeException e) {
+                log.warn("알림 작업을 다른 앱에 넘기지 못함, lease 뒤 다시 시도 jobId={}", job.getId(), e);
             }
-        } catch (NotificationJobSender.DeliveryRetry e) {
+        } else if (failure instanceof NotificationJobSender.DeliveryRetry) {
             // 같은 매장·회원의 다음 작업이 30초 lease 동안 막히지 않게 현재 시도의 lease만 줄인다.
             log.warn("알림 전송 기한 초과, {} 뒤 다시 시도 jobId={}, kind={}", DELIVERY_RETRY_DELAY, job.getId(), job.getKind());
             try {
@@ -126,8 +141,8 @@ public class NotificationJobWorker {
             } catch (RuntimeException ignored) {
                 // 줄이지 못하면 원래 lease 뒤 다시 시도된다.
             }
-        } catch (RuntimeException e) {
-            log.warn("알림 작업 처리 실패, lease 뒤 다시 시도 jobId={}, kind={}", job.getId(), job.getKind(), e);
+        } else {
+            log.warn("알림 작업 처리 실패, lease 뒤 다시 시도 jobId={}, kind={}", job.getId(), job.getKind(), failure);
         }
     }
 
@@ -150,22 +165,31 @@ public class NotificationJobWorker {
         }
     }
 
-    // 같은 회원의 다음 작업은 SQL에서 앞선 작업이 끝날 때까지 제외한다.
-    // 빈 슬롯 수만큼만 claim하여 전송 대기 중인 작업의 lease가 먼저 시작되지 않게 한다.
-    private void dispatchNotify(NotificationJob job) {
-        notifySlots.acquireUninterruptibly();
-        try {
-            notifyDeliveries.execute(() -> {
+    // NOTIFY 묶음: 가져가기 TX 1번, 최대 NOTIFY_CONCURRENCY건씩 동시에 SSE로 쓰고, 결과는 TX 1번에 기록한다.
+    // 같은 회원의 다음 작업은 SQL에서 앞선 작업이 끝날 때까지 제외되므로 한 묶음에 한 회원은 한 건이다.
+    // 느린 연결도 쓰기 기한(기본 500ms)에서 끊기므로 묶음은 lease(30초) 안에 끝나고, 넘으면 ClaimProgress가 연장한다
+    private void processNotify(List<NotificationJob> jobs) {
+        var completed = new ConcurrentLinkedQueue<NotificationJobProcessor.Completion>();
+        var next = new AtomicInteger();
+        Runnable sendNext = () -> {
+            for (int i; (i = next.getAndIncrement()) < jobs.size(); ) {
+                NotificationJob job = jobs.get(i);
                 try {
-                    process(job);
-                } finally {
-                    notifySlots.release();
-                    notifyLane.wake();
+                    completed.add(new NotificationJobProcessor.Completion(job.getId(), job.getAttemptCount(),
+                            sender.sendNotify(job, new ClaimProgress(job))));
+                } catch (RuntimeException e) {
+                    failed(job, e);
                 }
-            });
-        } catch (RejectedExecutionException stopped) {
-            notifySlots.release();
-            throw stopped;
+            }
+        };
+        CompletableFuture.allOf(IntStream.range(0, Math.min(NOTIFY_CONCURRENCY, jobs.size()))
+                .mapToObj(i -> CompletableFuture.runAsync(sendNext, notifyDeliveries))
+                .toArray(CompletableFuture[]::new)).join();
+        if (completed.isEmpty()) return;
+        try {
+            processor.completeAll(List.copyOf(completed));
+        } catch (RuntimeException e) {
+            log.warn("알림 결과 묶음 기록 실패, lease 뒤 다시 시도 jobs={}", completed.size(), e);
         }
     }
 
@@ -218,11 +242,9 @@ public class NotificationJobWorker {
             try {
                 boolean notify = kinds.contains(NotificationJobKind.NOTIFY);
                 while (!executor.isShutdown()) {
-                    int limit = notify ? notifySlots.availablePermits() : 1;
-                    if (limit == 0) return;
-                    var batch = processor.claim(kinds, limit, LEASE, MAX_ATTEMPTS);
+                    var batch = processor.claim(kinds, notify ? NOTIFY_BATCH : 1, LEASE, MAX_ATTEMPTS);
                     if (!batch.advanced()) return;
-                    if (notify) batch.jobs().forEach(NotificationJobWorker.this::dispatchNotify);
+                    if (notify) processNotify(batch.jobs());
                     else batch.jobs().forEach(NotificationJobWorker.this::process);
                 }
             } catch (RuntimeException e) {
