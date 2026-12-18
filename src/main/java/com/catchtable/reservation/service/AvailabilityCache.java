@@ -49,8 +49,9 @@ public class AvailabilityCache {
     private record Query(long store,LocalDate date,int party) {}
     private record Local(AvailabilityResponse value,Instant expiresAt) {}
     private record Flight(Query query,String versionedKey) {}
-    private record Lookup(String key,String json) {}
+    private record Lookup(String key,String json,long ttl) {}
     private record Dirty(long store,String[] scopes,UUID revision) {}
+    private record Published(long store,String[] scopes,long seq) {}
     private static final String LOOKUP="""
             local function marker(key,seed)
               local value=redis.call('GET',key)
@@ -58,7 +59,7 @@ public class AvailabilityCache {
               return value
             end
             local key=ARGV[1]..marker(KEYS[1],ARGV[2])..':'..marker(KEYS[2],ARGV[3])..':'..marker(KEYS[3],ARGV[4])
-            return {key,redis.call('GET',key) or ''}
+            return {key,redis.call('GET',key) or '',redis.call('PTTL',key)}
             """;
     private final RedisEndpoint redis;
     private final ReservationAvailabilityService source;
@@ -72,9 +73,21 @@ public class AvailabilityCache {
     private final String prefix;
     private final Semaphore bypass;
     private final Duration bypassWait;
-    // Only DB-direct results live here, and only DB-direct reads consult it: shared Redis behaviour is unchanged.
+    // Off: only DB-direct results live here and only DB-direct reads consult it. Local-first: every read checks it before Redis.
     private final Cache<Query,Local> local;
     private final boolean enabled;
+    private final boolean localFirst;
+    // Last published invalidation this app applied to its local copy. Starts at 0: the first drain replays the retained rows.
+    private long localSeen;
+    // Redis outage only: an expired local copy may still answer for this long while one background refresh per key runs.
+    private final Duration staleFor;
+    // When this app last finished reading the invalidation feed. Stale copies are served only while it is current.
+    private volatile Instant localCurrentAt;
+    private final java.util.Set<Query> refreshing=ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.Executor refresher=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+    // After this app replaces the namespace (every Redis value is gone), cache misses also take a DB permit for this long.
+    private final Duration recoveryGuard;
+    private volatile Instant recoveringUntil;
     private volatile boolean tracking;
     private UUID connectionGeneration;
     private final ConcurrentHashMap<Flight,CompletableFuture<AvailabilityResponse>> flights=new ConcurrentHashMap<>();
@@ -85,12 +98,25 @@ public class AvailabilityCache {
             @Value("${availability.cache.prefix:ct:availability:}") String prefix,
             @Value("${availability.cache.db-permits:0}") int permits,
             @Value("${availability.cache.db-wait:100ms}") Duration bypassWait,
-            DataSource pool) {
+            DataSource pool,
+            @Value("${availability.cache.local-first.enabled:false}") boolean localFirst,
+            @Value("${availability.cache.stale-on-outage.enabled:false}") boolean staleOnOutage,
+            @Value("${availability.cache.stale-on-outage.max-stale:5s}") Duration maxStale,
+            @Value("${availability.cache.recovery-guard.enabled:false}") boolean recoveryGuardEnabled,
+            @Value("${availability.cache.recovery-guard.duration:5s}") Duration recoveryGuard) {
+        // Only the local-first feed removes invalidated copies, so without it an expired copy could be a deleted one.
+        if(staleOnOutage && !localFirst) throw new IllegalArgumentException("stale-on-outage requires availability.cache.local-first.enabled");
+        if(maxStale.isNegative()) throw new IllegalArgumentException("Stale window must not be negative");
+        this.staleFor=staleOnOutage ? maxStale : Duration.ZERO;
+        if(recoveryGuard.isNegative()) throw new IllegalArgumentException("Recovery guard must not be negative");
+        this.recoveryGuard=recoveryGuardEnabled ? recoveryGuard : Duration.ZERO;
+        if(recoveryGuardEnabled) io.micrometer.core.instrument.Gauge.builder("availability.cache.recovery.active",this,c->c.recovering() ? 1 : 0)
+                .description("1 while cache misses on this app need a DB permit after a namespace replacement").register(metrics);
         if(permits<0) throw new IllegalArgumentException("Cache bypass permits must be 0 (derive from the pool) or positive");
         if(bypassWait.isNegative()) throw new IllegalArgumentException("Cache bypass wait must not be negative");
         this.redis=redis;this.source=source;this.json=json;this.db=db;this.metrics=metrics;this.clock=clock;
         this.cachedJson=json.readerFor(AvailabilityResponse.class).without(DeserializationFeature.ADJUST_DATES_TO_CONTEXT_TIME_ZONE);
-        this.enabled=enabled;this.prefix=prefix;
+        this.enabled=enabled;this.prefix=prefix;this.localFirst=localFirst;
         // Fair, so a caller that already waited is not overtaken by new arrivals and rejected at the deadline.
         this.bypass=new Semaphore(permits>0 ? permits : derivedPermits(pool),true);
         this.bypassWait=bypassWait;
@@ -98,7 +124,7 @@ public class AvailabilityCache {
                 .maximumWeight(LOCAL_SLOT_BUDGET).weigher((Query q,Local v)->v.value().slots().size()+1)
                 .expireAfter(new Expiry<Query,Local>() {
                     @Override public long expireAfterCreate(Query q,Local v,long now) {
-                        return Math.max(0,Duration.between(clock.instant(),v.expiresAt()).toNanos());
+                        return Math.max(0,Duration.between(clock.instant(),v.expiresAt().plus(staleFor)).toNanos());
                     }
                     @Override public long expireAfterUpdate(Query q,Local v,long now,long left) { return expireAfterCreate(q,v,now); }
                     @Override public long expireAfterRead(Query q,Local v,long now,long left) { return left; }
@@ -127,6 +153,7 @@ public class AvailabilityCache {
         if(!session.generation().equals(connectionGeneration)) {
             session.commands().set(prefix+"namespace",UUID.randomUUID().toString());
             connectionGeneration=session.generation();
+            if(!recoveryGuard.isZero()) recoveringUntil=clock.instant().plus(recoveryGuard);
         }
     }
 
@@ -145,19 +172,35 @@ public class AvailabilityCache {
         if(!enabled) return new Read(AvailabilityReadPool.read(()->source.getAvailability(store,date,party)),null);
         if(party<1) return new Read(source.getAvailability(store,date,party),null); // same 400 as the uncached path
         Query query=new Query(store,date,party);
+        if(localFirst) {
+            Local cached=fresh(query);
+            if(cached!=null) {
+                metrics.counter("availability.cache.local.hit").increment();
+                return new Read(cached.value(),null);
+            }
+            metrics.counter("availability.cache.local.miss").increment();
+        }
         if(!tracking) return new Read(compute(query,null),null);
         Lookup lookup;
+        Instant asked=clock.instant();
         try {
             lookup=redis.use(s->{
                 prepare(s);
                 String base=prefix+"s:"+store+":";
                 String seed=nonce();
-                List<String> values=s.commands().eval(LOOKUP,ScriptOutputType.MULTI,
+                List<Object> values=s.commands().eval(LOOKUP,ScriptOutputType.MULTI,
                         new String[]{prefix+"namespace",base+"*",base+date},
                         base+date+":"+party+":",seed+"n",seed+"s",seed+"d");
-                return new Lookup(values.get(0),values.get(1));
+                return new Lookup((String)values.get(0),(String)values.get(1),
+                        values.size()>2 && values.get(2) instanceof Long ttl ? ttl : -1);
             });
         } catch(RedisException down) {
+            Local old=staleFor.isZero() ? null : servableStale(query);
+            if(old!=null) {
+                metrics.counter("availability.cache.stale.served").increment();
+                refreshInBackground(query);
+                return new Read(old.value(),null);
+            }
             return new Read(compute(query,null),null);
         }
         if(!lookup.json().isEmpty()) {
@@ -165,6 +208,8 @@ public class AvailabilityCache {
                 AvailabilityResponse value=cachedJson.readValue(lookup.json());
                 if(value!=null && value.storeId()!=null && value.storeId()==store && date.equals(value.date()) && value.partySize()==party && value.slots()!=null) {
                     metrics.counter("availability.cache.hit").increment();
+                    // TTL was read after `asked`, so the copy never outlives the Redis value.
+                    if(localFirst && lookup.ttl()>0) remember(query,value,asked.plusMillis(lookup.ttl()));
                     return new Read(value,lookup.json());
                 }
             } catch(JsonProcessingException bad) {
@@ -174,13 +219,16 @@ public class AvailabilityCache {
         return new Read(compute(query,lookup.key()),null);
     }
 
-    private AvailabilityResponse compute(Query query,String key) {
-        if(key==null) {
-            Local cached=local.getIfPresent(query);
-            if(cached!=null && clock.instant().isBefore(cached.expiresAt())) {
+    private AvailabilityResponse compute(Query query,String key) { return compute(query,key,false); }
+
+    private AvailabilityResponse compute(Query query,String key,boolean background) {
+        if(key==null && !localFirst) {
+            Local cached=fresh(query);
+            if(cached!=null) {
                 metrics.counter("availability.cache.local.hit").increment();
                 return cached.value();
             }
+            metrics.counter("availability.cache.local.miss").increment();
         }
         var flight=new Flight(query,key);
         var result=new CompletableFuture<AvailabilityResponse>();
@@ -191,9 +239,9 @@ public class AvailabilityCache {
                 return leader.get(5,TimeUnit.SECONDS);
             } catch(InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw busy();
+                throw busy(background);
             } catch(TimeoutException e) {
-                throw busy();
+                throw busy(background);
             } catch(ExecutionException e) {
                 if(e.getCause() instanceof RuntimeException cause) throw cause;
                 if(e.getCause() instanceof Error cause) throw cause;
@@ -203,22 +251,29 @@ public class AvailabilityCache {
         boolean permit=false;
         try {
             AvailabilityResponse value;
-            if(key==null) {
+            // The same permits as the outage path: both draw on one read pool, so one count keeps it below its size.
+            boolean guarded=key!=null && recovering();
+            if(key==null || guarded) {
                 try {
                     permit=bypass.tryAcquire(bypassWait.toNanos(),TimeUnit.NANOSECONDS);
                 } catch(InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
-                if(!permit) throw busy();
+                if(guarded) metrics.counter("availability.cache.recovery.limited",
+                        "outcome",permit ? "permitted" : "rejected").increment();
+                if(!permit) throw busy(background);
+            }
+            if(key==null) {
                 metrics.counter("availability.cache.bypass").increment();
                 var day=AvailabilityReadPool.read(()->source.cacheableDay(query.store(),query.date(),query.party(),clock.instant()));
                 value=day.response();
-                if(clock.instant().isBefore(day.expiresAt())) local.put(query,new Local(value,day.expiresAt()));
+                remember(query,value,day.expiresAt());
             } else {
                 Instant start=clock.instant();
                 metrics.counter("availability.cache.compute").increment();
                 var day=AvailabilityReadPool.read(()->source.cacheableDay(query.store(),query.date(),query.party(),start));
                 value=day.response();
+                if(localFirst) remember(query,value,day.expiresAt());
                 if(clock.instant().isBefore(day.expiresAt())) {
                     try {
                         String body=json.writeValueAsString(value);
@@ -249,8 +304,53 @@ public class AvailabilityCache {
         }
     }
 
-    private BusinessException busy() {
-        metrics.counter("availability.cache.busy").increment();
+    boolean recovering() {
+        Instant until=recoveringUntil;
+        return until!=null && clock.instant().isBefore(until);
+    }
+
+    private Local fresh(Query query) {
+        Local cached=local.getIfPresent(query);
+        return cached!=null && clock.instant().isBefore(cached.expiresAt()) ? cached : null;
+    }
+
+    private void remember(Query query,AvailabilityResponse value,Instant expiresAt) {
+        if(clock.instant().isBefore(expiresAt)) local.put(query,new Local(value,expiresAt));
+    }
+
+    boolean cachedLocally(long store,LocalDate date,int party) { return fresh(new Query(store,date,party))!=null; }
+
+    // Expired but within the stale window, and the invalidation feed was read within the last second: an invalidated
+    // copy has already been removed (up to the same ~0.1s feed delay as local-first), so it cannot come back here.
+    private Local servableStale(Query query) {
+        Local cached=local.getIfPresent(query);
+        Instant now=clock.instant(),current=localCurrentAt;
+        if(cached==null || current==null || now.isAfter(current.plusSeconds(1))) return null;
+        return now.isBefore(cached.expiresAt().plus(staleFor)) ? cached : null;
+    }
+
+    // Same permit, wait and read pool as a foreground DB computation, on its own thread so the request is not held.
+    private void refreshInBackground(Query query) {
+        if(!refreshing.add(query)) return;
+        try {
+            refresher.execute(()->{
+                try {
+                    compute(query,null,true);
+                    metrics.counter("availability.cache.stale.refresh").increment();
+                } catch(RuntimeException failed) {
+                    metrics.counter("availability.cache.stale.refresh.failure").increment();
+                } finally {
+                    refreshing.remove(query);
+                }
+            });
+        } catch(java.util.concurrent.RejectedExecutionException closed) {
+            refreshing.remove(query);
+        }
+    }
+
+    // A failed background refresh is not a 503: the caller already got the stale copy.
+    private BusinessException busy(boolean background) {
+        if(!background) metrics.counter("availability.cache.busy").increment();
         return new BusinessException(ErrorCode.AVAILABILITY_BUSY);
     }
 
@@ -264,40 +364,86 @@ public class AvailabilityCache {
                 WHERE revision IN (SELECT revision FROM availability_cache_invalidation WHERE visible_since IS NULL
                     ORDER BY changed_at LIMIT 4096 FOR UPDATE SKIP LOCKED)
                 """);
-        db.update("""
+        // Local-first keeps published rows for every app, so a busy 10s can leave more than one batch.
+        while(db.update("""
                 DELETE FROM availability_cache_invalidation WHERE revision IN (
                     SELECT revision FROM availability_cache_invalidation
                     WHERE visible_since<clock_timestamp()-interval '30 seconds' LIMIT 4096 FOR UPDATE SKIP LOCKED)
-                """);
+                """)==4096) { /* next batch */ }
     }
 
     @Scheduled(fixedDelayString="${availability.cache.invalidation-delay-ms:100}",scheduler="waitingReceiptScheduler")
     public void drain() {
         if(!enabled) return;
         if(!tracking) { startTracking(); if(!tracking) return; }
+        if(localFirst) db.execute("SELECT publish_availability_invalidations()");
         try {
             redis.use(s->{
                 prepare(s);
-                var dirty=db.query("""
-                        SELECT store_id,coalesce(affected_scopes,ARRAY[scope]),revision
-                        FROM availability_cache_invalidation ORDER BY changed_at LIMIT 128
-                        """,(r,i)->new Dirty(r.getLong(1),(String[])r.getArray(2).getArray(),r.getObject(3,UUID.class)));
-                if(!dirty.isEmpty()) {
-                    var scopes=dirty.stream().flatMap(d -> java.util.Arrays.stream(d.scopes())
-                            .map(scope -> prefix+"s:"+d.store()+":"+scope)).distinct().toArray(String[]::new);
-                    String[] generations=java.util.Arrays.stream(scopes).map(k->nonce()).toArray(String[]::new);
-                    s.commands().eval("for i,k in ipairs(KEYS) do redis.call('SET',k,ARGV[i],'EX',86400) end return 1",
-                            ScriptOutputType.INTEGER,scopes,generations);
-                    db.update("""
-                            DELETE FROM availability_cache_invalidation WHERE revision IN (
-                                SELECT revision FROM availability_cache_invalidation WHERE revision=ANY(?) FOR UPDATE SKIP LOCKED)
-                            """,
-                            new SqlArrayValue("uuid",dirty.stream().map(Dirty::revision).toArray()));
-                }
+                if(localFirst) markPublished(s); else markAndDelete(s);
                 return true;
             });
         } catch(RedisException down) {
             metrics.counter("availability.cache.invalidation.retry").increment();
         }
+        // After the Redis markers, so a read right after the eviction does not refill from the old generation.
+        if(localFirst) evictLocal();
+    }
+
+    private void markAndDelete(RedisEndpoint.Session s) {
+        var dirty=db.query("""
+                SELECT store_id,coalesce(affected_scopes,ARRAY[scope]),revision
+                FROM availability_cache_invalidation ORDER BY changed_at LIMIT 128
+                """,(r,i)->new Dirty(r.getLong(1),(String[])r.getArray(2).getArray(),r.getObject(3,UUID.class)));
+        if(!dirty.isEmpty()) {
+            mark(s,dirty.stream().map(d->new Published(d.store(),d.scopes(),0)).toList());
+            db.update("""
+                    DELETE FROM availability_cache_invalidation WHERE revision IN (
+                        SELECT revision FROM availability_cache_invalidation WHERE revision=ANY(?) FOR UPDATE SKIP LOCKED)
+                    """,
+                    new SqlArrayValue("uuid",dirty.stream().map(Dirty::revision).toArray()));
+        }
+    }
+
+    // One shared position for every app: whoever drains first marks the change, the others find nothing new.
+    private void markPublished(RedisEndpoint.Session s) {
+        Long from=db.queryForObject("SELECT seq FROM availability_cache_cursor WHERE consumer='redis'",Long.class);
+        var rows=published(from,128);
+        if(!rows.isEmpty()) {
+            mark(s,rows);
+            db.update("UPDATE availability_cache_cursor SET seq=greatest(seq,?) WHERE consumer='redis'",rows.getLast().seq());
+        }
+    }
+
+    private void mark(RedisEndpoint.Session s,List<Published> dirty) {
+        var scopes=dirty.stream().flatMap(d -> java.util.Arrays.stream(d.scopes())
+                .map(scope -> prefix+"s:"+d.store()+":"+scope)).distinct().toArray(String[]::new);
+        String[] generations=java.util.Arrays.stream(scopes).map(k->nonce()).toArray(String[]::new);
+        s.commands().eval("for i,k in ipairs(KEYS) do redis.call('SET',k,ARGV[i],'EX',86400) end return 1",
+                ScriptOutputType.INTEGER,scopes,generations);
+    }
+
+    private List<Published> published(long after,int limit) {
+        return db.query("""
+                SELECT store_id,coalesce(affected_scopes,ARRAY[scope]),seq FROM availability_cache_invalidation
+                WHERE seq>? ORDER BY seq LIMIT ?
+                """,(r,i)->new Published(r.getLong(1),(String[])r.getArray(2).getArray(),r.getLong(3)),after,limit);
+    }
+
+    private void evictLocal() {
+        Instant asOf=clock.instant();
+        List<Published> rows;
+        do {
+            rows=published(localSeen,1024);
+            if(rows.isEmpty()) break;
+            var dates=new java.util.HashMap<Long,java.util.Set<String>>();
+            for(var row:rows) dates.computeIfAbsent(row.store(),k->new java.util.HashSet<>()).addAll(List.of(row.scopes()));
+            local.asMap().keySet().removeIf(q->{
+                var scopes=dates.get(q.store());
+                return scopes!=null && (scopes.contains("*") || scopes.contains(q.date().toString()));
+            });
+            localSeen=rows.getLast().seq();
+        } while(rows.size()==1024);
+        localCurrentAt=asOf;
     }
 }

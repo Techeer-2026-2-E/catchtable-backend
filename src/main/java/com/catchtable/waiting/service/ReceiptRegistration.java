@@ -8,7 +8,11 @@ import com.catchtable.waiting.dto.WaitingReceiptResponse;
 import com.catchtable.waiting.entity.WaitingStatus;
 import com.catchtable.waiting.repository.ReceiptWorkRepository;
 import com.catchtable.waiting.repository.WaitingRepository;
+import com.catchtable.notification.dto.CustomerNotificationBatch;
+import com.catchtable.notification.dto.CustomerNotificationEvent;
+import com.catchtable.waiting.dto.WaitingRegisteredPayload;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,8 +27,9 @@ import java.util.UUID;
 
 @Service
 public class ReceiptRegistration {
-    public record Claim(WaitingLane lane, List<ReceiptWorkRepository.Work> rows, UUID token) {
-        Claim firstOnly() { return new Claim(lane,List.of(rows.getFirst()),token); }
+    /** queued: the customer holds a 202 ticket (worker path). The immediate single claim answers 201 itself. */
+    public record Claim(WaitingLane lane, List<ReceiptWorkRepository.Work> rows, UUID token, boolean queued) {
+        Claim firstOnly() { return new Claim(lane,List.of(rows.getFirst()),token,queued); }
     }
     private final ReceiptWorkRepository work;
     private final StoreRepository stores;
@@ -34,12 +39,15 @@ public class ReceiptRegistration {
     private final long leaseMs;
     private final long admissionPriorityMs;
     private final boolean bulk;
+    private final boolean notifyIssued;
+    private final ApplicationEventPublisher events;
 
     public ReceiptRegistration(ReceiptWorkRepository work,StoreRepository stores,WaitingRepository waitingRows,
                                WaitingService waitings,Clock clock,@Value("${waiting.dispatch.lease-ms:5000}") long leaseMs,
             @Value("${waiting.dispatch.admission-priority-ms:1800}") long admissionPriorityMs,
-            @Value("${waiting.dispatch.bulk.enabled:false}") boolean bulk) {
-        this.admissionPriorityMs=admissionPriorityMs;this.bulk=bulk;
+            @Value("${waiting.dispatch.bulk.enabled:false}") boolean bulk,
+            @Value("${waiting.dispatch.notify.enabled:false}") boolean notifyIssued, ApplicationEventPublisher events) {
+        this.admissionPriorityMs=admissionPriorityMs;this.bulk=bulk;this.notifyIssued=notifyIssued;this.events=events;
         if(leaseMs<1 || admissionPriorityMs<0 || admissionPriorityMs>3000) throw new IllegalArgumentException("Invalid registration lease");
         this.work=work;this.stores=stores;this.waitingRows=waitingRows;this.waitings=waitings;this.clock=clock;this.leaseMs=leaseMs;
     }
@@ -58,7 +66,7 @@ public class ReceiptRegistration {
         if (rows.isEmpty() || (only!=null && !only.equals(rows.getFirst().receipt()))) return Optional.empty();
         UUID token = UUID.randomUUID();
         work.claim(rows,token,leaseMs);
-        return Optional.of(new Claim(lane,rows,token));
+        return Optional.of(new Claim(lane,rows,token,only==null));
     }
 
     @Transactional
@@ -100,13 +108,19 @@ public class ReceiptRegistration {
                         fresh.stream().map(ReceiptWorkRepository.Work::party).toList(),next+1)
                 : null;
         var ids = new ArrayList<Long>(registering.size());
+        var issued = new ArrayList<CustomerNotificationEvent>(registering.size());
         for (var row : registering) {
             var active = existing.get(row.member());
             if (active!=null && active.getPartyCount()!=row.party()) throw new BusinessException(ErrorCode.DUPLICATE_ACTIVE_WAITING);
-            ids.add(active!=null ? active.getId() : created!=null ? created.get(row.member())
-                    : waitings.registerAcceptedNumber(row.member(),store,lane.day(),row.party(),++next));
+            int number = active!=null ? active.getWaitNumber() : ++next;
+            long id = active!=null ? active.getId() : created!=null ? created.get(row.member())
+                    : waitings.registerAcceptedNumber(row.member(),store,lane.day(),row.party(),number);
+            ids.add(id);
+            issued.add(WaitingRegisteredPayload.event(row.member(),row.receipt(),id,number,lane.storeId(),store.getName(),lane.day()));
         }
         work.bindRegistrations(registering,ids,claim.token());
+        // Same transaction as the numbers: a rollback (including the one-by-one fallback) leaves no notification.
+        if (notifyIssued && claim.queued()) events.publishEvent(new CustomerNotificationBatch(issued));
         return true;
     }
 

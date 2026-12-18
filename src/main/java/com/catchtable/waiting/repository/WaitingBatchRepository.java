@@ -25,7 +25,7 @@ import java.util.UUID;
 public class WaitingBatchRepository {
     private final JdbcTemplate jdbc;
 
-    public record Day(long lastSequence, int room, int pendingCount) {}
+    public record Day(long lastSequence, int room, int pendingCount, int capacityRoom) {}
     public record NewReceipt(WaitingBatchItem.Key key, WaitingReceiptResponse receipt) {}
 
     // Bound every lock wait in this transaction. Writers are shared by all stores in this app.
@@ -74,9 +74,11 @@ public class WaitingBatchRepository {
 
     public Optional<Day> lockDay(long storeId, LocalDate day) {
         return jdbc.query("""
-                SELECT last_sequence,capacity-pending_count AS room,pending_count FROM waiting_intake_day
+                SELECT last_sequence,LEAST(capacity,time_limit)-pending_count AS room,pending_count,
+                       capacity-pending_count AS capacity_room FROM waiting_intake_day
                 WHERE store_id=? AND received_date=? AND ledger_route FOR NO KEY UPDATE
-                """, (rs, i) -> new Day(rs.getLong("last_sequence"), rs.getInt("room"),rs.getInt("pending_count")), storeId, day)
+                """, (rs, i) -> new Day(rs.getLong("last_sequence"), rs.getInt("room"),rs.getInt("pending_count"),
+                rs.getInt("capacity_room")), storeId, day)
                 .stream().findFirst();
     }
 
@@ -111,7 +113,7 @@ public class WaitingBatchRepository {
                         AS i(member_id,receipt_id,intake_sequence,party_count,request_key)
                 ), advanced AS (
                     UPDATE waiting_intake_day SET pending_count=pending_count+?,last_sequence=last_sequence+?
-                    WHERE store_id=? AND received_date=? AND last_sequence=? AND capacity-pending_count>=?
+                    WHERE store_id=? AND received_date=? AND last_sequence=? AND LEAST(capacity,time_limit)-pending_count>=?
                     RETURNING store_id,received_date
                 ), issued AS (
                     INSERT INTO waiting_receipt(member_id,receipt_id,store_id,received_date,intake_sequence,

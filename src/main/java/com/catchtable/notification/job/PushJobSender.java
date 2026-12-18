@@ -33,6 +33,7 @@ public class PushJobSender {
             NotificationType.WAITING_CALLED, "웨이팅 호출",
             NotificationType.WAITING_CANCELED, "웨이팅 취소",
             NotificationType.WAITING_EXPIRED, "웨이팅 만료",
+            NotificationType.WAITING_REGISTERED, "웨이팅 번호 발급",
             NotificationType.RESERVATION_CHANGED, "예약 변경",
             NotificationType.RESERVATION_CANCELED, "예약 취소");
 

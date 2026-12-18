@@ -70,9 +70,16 @@ services:
       # 번호 발급 묶음 크기와 묶음 INSERT. 기본은 기존 동작(16건, 건별 저장). 측정 때 .env로 바꾼다.
       WAITING_DISPATCH_QUANTUM: ${WAITING_DISPATCH_QUANTUM:-16}
       WAITING_DISPATCH_BULK_ENABLED: ${WAITING_DISPATCH_BULK_ENABLED:-false}
+      # 대기표(202)를 받은 고객에게 번호 발급 고객 알림 WAITING_REGISTERED(SSE·알림함·웹 푸시). 기본 끔.
+      WAITING_DISPATCH_NOTIFY_ENABLED: ${WAITING_DISPATCH_NOTIFY_ENABLED:-false}
       # 알림 앱 간 전달. 앱을 여러 대 띄울 때 켠다. 켜면 앱마다 LISTEN 전용 DB 연결 1개가 Hikari 풀 밖에 더 생긴다
       # (work-log/2026-12-18-notification-cluster.md). 끄면 앱 메모리 연결만 쓴다.
       NOTIFICATION_CLUSTER_ENABLED: ${NOTIFICATION_CLUSTER_ENABLED:-false}
+      # 시간 기준 접수 한도. 켜면 예상 대기(미발급 / 최근 발급 속도)가 MAX_WAIT를 넘는 신규 접수를 429로 막는다.
+      # 기본은 기존 고정 건수 한도만이다.
+      WAITING_INTAKE_TIME_LIMIT_ENABLED: ${WAITING_INTAKE_TIME_LIMIT_ENABLED:-false}
+      WAITING_INTAKE_TIME_LIMIT_MAX_WAIT: ${WAITING_INTAKE_TIME_LIMIT_MAX_WAIT:-60s}
+      WAITING_INTAKE_TIME_LIMIT_MAX_RETRY_AFTER: ${WAITING_INTAKE_TIME_LIMIT_MAX_RETRY_AFTER:-10s}
       # 알림 재전송. 고객 알림 SSE id를 알림함 id로 바꾸고 재연결 때 Last-Event-ID 뒤의 알림을 다시 보낸다
       # (work-log/2026-12-18-notification-replay.md). 끄면 UUID id, 재전송 없음.
       NOTIFICATION_REPLAY_ENABLED: ${NOTIFICATION_REPLAY_ENABLED:-false}
@@ -82,6 +89,14 @@ services:
       # 예약 가능 조회 캐시. 최대 2초 전 값을 줄 수 있다. Redis가 끊기면 DB로 계산한다. 끄려면 .env에 false.
       AVAILABILITY_CACHE_ENABLED: ${AVAILABILITY_CACHE_ENABLED:-true}
       AVAILABILITY_CACHE_URI: redis://redis:6379/0
+      # 평소에도 앱 안의 사본(최대 2초)을 Redis보다 먼저 읽는다. 무효화는 모든 앱의 사본에 약 0.1초 안에 닿는다. 기본은 꺼짐.
+      AVAILABILITY_CACHE_LOCAL_FIRST_ENABLED: ${AVAILABILITY_CACHE_LOCAL_FIRST_ENABLED:-false}
+      # Redis 장애 중에만 만료된 사본을 최대 5초 더 응답하고 뒤에서 다시 계산한다(최대 2초 + 5초 전 값). 위 LOCAL_FIRST가 켜져 있어야 한다. 기본은 꺼짐.
+      AVAILABILITY_CACHE_STALE_ON_OUTAGE_ENABLED: ${AVAILABILITY_CACHE_STALE_ON_OUTAGE_ENABLED:-false}
+      AVAILABILITY_CACHE_STALE_ON_OUTAGE_MAX_STALE: ${AVAILABILITY_CACHE_STALE_ON_OUTAGE_MAX_STALE:-5s}
+      # Redis 복구(이름공간 교체) 뒤 5초 동안 캐시 미스 계산도 DB 허가를 받게 한다. 허가가 없으면 100ms 뒤 503. 기본은 꺼짐.
+      AVAILABILITY_CACHE_RECOVERY_GUARD_ENABLED: ${AVAILABILITY_CACHE_RECOVERY_GUARD_ENABLED:-false}
+      AVAILABILITY_CACHE_RECOVERY_GUARD_DURATION: ${AVAILABILITY_CACHE_RECOVERY_GUARD_DURATION:-5s}
       # 예약 가능 시간 계산 전용 조회 풀. 켜면 위 Hikari 12개를 쓰기 8 + 조회 4로 나눈다(SIZE 0은 1/3). 기본은 단일 풀.
       AVAILABILITY_READ_POOL_ENABLED: ${AVAILABILITY_READ_POOL_ENABLED:-false}
       AVAILABILITY_READ_POOL_SIZE: ${AVAILABILITY_READ_POOL_SIZE:-0}
