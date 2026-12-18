@@ -140,7 +140,7 @@ public interface NotificationJobRepository extends JpaRepository<NotificationJob
                   select 1 from notification_job p where p.kind = 'NOTIFY' and p.member_id = j.member_id
                     and p.status in ('PENDING', 'PROCESSING') and p.id < j.id))
               and (j.kind = 'NOTIFY' or not exists (
-                  select 1 from notification_job p where p.kind in ('QUEUE', 'REFRESH') and p.kind = j.kind
+                  select 1 from notification_job p where p.kind in ('QUEUE', 'REFRESH', 'QUEUE_APP', 'REFRESH_APP') and p.kind = j.kind
                     and p.store_id = j.store_id and p.waiting_date is not distinct from j.waiting_date
                     and p.status in ('PENDING', 'PROCESSING') and p.id < j.id))
             order by j.id

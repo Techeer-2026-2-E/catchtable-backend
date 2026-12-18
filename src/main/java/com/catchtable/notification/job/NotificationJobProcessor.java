@@ -48,9 +48,13 @@ public class NotificationJobProcessor {
                 recordAfterCommit(job);
                 continue;
             }
+            // PENDING인데 시도한 적이 있으면 다른 앱이 넘긴 작업이다(보통 재시도는 PROCESSING의 lease 만료로 온다)
+            boolean handedOff = job.getStatus() == NotificationJobStatus.PENDING && job.getAttemptCount() > 0;
             job.claim(now, lease);
             if (job.hasExceededAttempts(maxAttempts)) {
-                job.fail(now);
+                // 넘긴 작업은 보낼 연결을 찾지 못한 것이라 실패 대신 NO_CONNECTION으로 끝낸다 (검토 F5)
+                if (handedOff) job.complete(NotificationJobResult.NO_CONNECTION, now);
+                else job.fail(now);
                 stages.finished(job);
                 recordAfterCommit(job);
                 continue;
@@ -73,6 +77,13 @@ public class NotificationJobProcessor {
         if (repository.releaseClaim(job.getId(), job.getAttemptCount()) == 1) {
             cluster.forget(job.getMemberId());
             cluster.signal(NotificationJobKind.NOTIFY);
+            // 그 사이 같은 회원이 이 앱에 다시 연결했으면 행을 되살린다 (검토 F4, disconnected와 같은 방식)
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    cluster.registerIfConnected(job.getMemberId());
+                }
+            });
         }
     }
 

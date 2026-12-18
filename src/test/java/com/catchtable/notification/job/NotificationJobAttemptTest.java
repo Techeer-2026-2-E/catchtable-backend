@@ -94,6 +94,32 @@ class NotificationJobAttemptTest {
                 .isEqualTo(failedBefore + 1);
     }
 
+    // 검토 F11: cluster를 끈 가져가기도 같은 매장·날짜·앱의 앞선 앱 몫 작업이 끝나기 전에는 다음 것을 가져가지 않는다
+    @ParameterizedTest
+    @EnumSource(value = NotificationJobKind.class, names = {"QUEUE_APP", "REFRESH_APP"})
+    void appShareJobsKeepTheirOrderWithTheSwitchOff(NotificationJobKind kind) {
+        enqueue(kind);
+        NotificationJob first = claim(kind);
+        enqueue(kind); // 앞선 작업이 처리 중이라 새 PENDING이 생긴다
+        var next = processor.claim(Set.of(kind), 10, NotificationJobWorker.LEASE, NotificationJobWorker.MAX_ATTEMPTS);
+        assertThat(next.jobs()).noneMatch(j -> Long.valueOf(store).equals(j.getStoreId()));
+        finish(first, true);
+        assertThat(claim(kind).getId()).isNotEqualTo(first.getId());
+    }
+
+    // 검토 F5: 다른 앱이 넘긴 작업(PENDING인데 시도 이력이 있음)이 시도 횟수를 다 쓰면 FAILED 대신 NO_CONNECTION
+    @Test
+    void aHandedOffJobThatRunsOutOfAttemptsEndsAsNoConnection() {
+        enqueue(NotificationJobKind.NOTIFY);
+        jdbc.update("UPDATE notification_job SET attempt_count = ? WHERE kind = 'NOTIFY' AND member_id = ?",
+                NotificationJobWorker.MAX_ATTEMPTS, owner);
+        var batch = processor.claim(Set.of(NotificationJobKind.NOTIFY), 10, NotificationJobWorker.LEASE,
+                NotificationJobWorker.MAX_ATTEMPTS);
+        assertThat(batch.jobs()).noneMatch(j -> Long.valueOf(owner).equals(j.getMemberId()));
+        var row = jdbc.queryForMap("SELECT status, result FROM notification_job WHERE kind = 'NOTIFY' AND member_id = ?", owner);
+        assertThat(row).containsEntry("status", "DONE").containsEntry("result", "NO_CONNECTION");
+    }
+
     @ParameterizedTest
     @EnumSource(value = NotificationJobKind.class, names = {"QUEUE", "REFRESH"})
     void aNewPendingJobSupersedesAnExpiredFanout(NotificationJobKind kind) {

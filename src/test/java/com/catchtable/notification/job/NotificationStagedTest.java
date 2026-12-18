@@ -256,6 +256,50 @@ class NotificationStagedTest {
         assertThat(job("NOTIFY", "WAITING_CALLED")).containsEntry("status", "PENDING");
     }
 
+    // 검토 F1: 호출 상한으로 푸시가 먼저 끝났는데 보내지 못했으면(구독 없음), SSE 결과 + 3초까지 알림톡을 미룬다
+    @Test
+    void aCallWithoutSubscriptionStillWaitsForTheSseAckBeforeTheAlimtalk() throws Exception {
+        jdbc.update("DELETE FROM push_subscription WHERE member_id = ?", customer.getId());
+        connect();
+        blockNotifyLane();
+        call();
+        clock.set(START.plusSeconds(3));
+        worker.wake(NotificationJobKind.PUSH);
+        assertThat(awaitDone("PUSH").get("result")).isEqualTo("NO_SUBSCRIPTION");
+        assertThat(alimtalkDue()).isEqualTo(NotificationStages.HELD.toInstant()); // SSE가 아직이라 보류 유지
+
+        clock.set(START.plusSeconds(4));
+        alimtalkDispatcher.poll();
+        verify(alimtalk, never()).send(any());
+        assertThat(alimtalkRow()).containsEntry("status", "PENDING");
+
+        // SSE가 4초에 전달되면 알림톡은 7초. 그 전에 확인하면 나가지 않는다
+        jdbc.update("DELETE FROM notification_job WHERE job_key = ?", "blocker:" + customer.getId());
+        worker.wake(NotificationJobKind.NOTIFY);
+        await().atMost(Duration.ofSeconds(5)).until(() -> "DONE".equals(job("NOTIFY", "WAITING_CALLED").get("status")));
+        assertThat(job("NOTIFY", "WAITING_CALLED")).containsEntry("result", "SENT");
+        assertThat(alimtalkDue()).isEqualTo(START.plusSeconds(7).toInstant());
+        clock.set(START.plusSeconds(5));
+        ack(customer.getId(), "SSE").andExpect(status().isNoContent());
+        clock.set(START.plusSeconds(8));
+        alimtalkDispatcher.poll();
+        verify(alimtalk, never()).send(any());
+        assertThat(alimtalkRow()).containsEntry("status", "SKIPPED");
+    }
+
+    // 연결도 구독도 없는 손님은 지금처럼 바로 알림톡
+    @Test
+    void aCallWithoutConnectionOrSubscriptionGoesToAlimtalkAtOnce() {
+        jdbc.update("DELETE FROM push_subscription WHERE member_id = ?", customer.getId());
+        call();
+        assertThat(awaitDone("NOTIFY").get("result")).isEqualTo("NO_CONNECTION");
+        var pushed = awaitDone("PUSH");
+        assertThat(pushed.get("result")).isEqualTo("NO_SUBSCRIPTION");
+        assertThat(alimtalkDue()).isEqualTo(finishedAt(pushed).toInstant());
+        alimtalkDispatcher.poll();
+        verify(alimtalk).send(any());
+    }
+
     // 검토 M3: 끈 앱은 기동할 때, 그리고 결과를 기록할 때 켠 앱이 남긴 보류 단계를 풀어 기존 동시 발송처럼 만든다
     @Test
     void aSwitchedOffAppReleasesHeldStages() {
