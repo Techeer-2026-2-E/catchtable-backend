@@ -53,7 +53,13 @@ W1을 켜면 더 잦아지는 이유는 추정이다. 덤프로 확인하지는 
 
 ## 검증
 
-- 측정 장비 사용 제한(이 맥북과 Mac mini 모두 측정 중) 때문에 작성 시점에는 빌드·테스트를 돌리지 않았다. 빌드 창이 열리면 수정 전·후 재현 테스트와 `./gradlew build`를 돌려 결과를 덧붙인다.
+- 측정 장비 사용 제한(이 맥북과 Mac mini 모두 측정 중) 때문에 작성 시점에는 빌드·테스트를 돌리지 않았다. 아래는 빌드 창이 열린 뒤의 결과다.
+- 대상 환경: 테스트 DB `catchtable_test_b`(localhost:55432), Redis localhost:56392.
+- 수정 전: main 두 파일과 `BulkReceiptRegistrationTest`를 테스트 커밋 57450f1 상태로 되돌리고 `./gradlew test --tests com.catchtable.waiting.service.ReceiptRegistrationTest`를 돌렸다. 8개 중 새 테스트 2개가 실패했다.
+  - `completeWaitsForALaneLockHeldBrieflyByAnotherApp`: complete가 기다리지 않고 바로 끝났다(future가 300ms 안에 완료).
+  - `completeReleasesItsClaimWhenTheLaneStaysLocked`: complete가 0.001초 만에 `false`로 끝났다(기대 0.9~3초).
+- 수정 후 같은 테스트와 `BulkReceiptRegistrationTest`: 15개 모두 통과했다. 새 테스트는 0.336초, 1.044초 걸렸다.
+- 수정 후 `./gradlew build`: 성공. 테스트 1528개, 실패 0, 오류 0, 건너뜀 0.
 
 ## 남은 점
 
