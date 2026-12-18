@@ -94,7 +94,7 @@ def build(topic, auto=None):
 
 def same_axis(topic, runs, panels):
     """비교할 회차 전체에서 패널마다 최대값을 구해 Y축 최대로 쓴다(전후 PNG가 같은 축)."""
-    a, b = WINDOW[topic]; out = {}
+    a, b = window(topic); out = {}
     for i, p in enumerate(panels):
         top = 0.0
         for run in runs:
@@ -120,15 +120,22 @@ def same_axis(topic, runs, panels):
     return out
 
 
+def window(topic):  # WIN="-5,50"으로 바꿀 수 있다(장면 하나만 그릴 때)
+    w = os.environ.get('WIN')
+    return tuple(float(x) for x in w.split(',')) if w else WINDOW[topic]
+
+
 def start_of(run, topic):
     if topic == 'redis-outage': return float(open(f'{run}/k6_start_at').read())
-    if topic == 'notification': return float(open(f'{run}/scenes.txt').readline().split()[1])
+    if topic == 'notification':  # SCENE=<장면>이면 그 장면 시작 기준
+        marks = [l.split() for l in open(f'{run}/scenes.txt')]
+        return float(next(t for n, t in marks if n == os.environ.get('SCENE', marks[0][0])))
     meta = dict(l.split('=', 1) for l in open(f'{run}/meta.txt').read().split('\n') if l.startswith('load_start='))
     return float(meta['load_start'])
 
 
 def render(topic, run):
-    t = start_of(run, topic); a, b = WINDOW[topic]
+    t = start_of(run, topic); a, b = window(topic)
     run_id = next(l.split('=', 1)[1] for l in open(f'{run}/meta.txt').read().split('\n') if l.startswith('run_id='))
     pdir = f'{run}/panels-slide' if SLIDE else f'{run}/panels'
     os.makedirs(pdir, exist_ok=True)
