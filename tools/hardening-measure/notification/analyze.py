@@ -69,6 +69,9 @@ for name, w in scenes.items():
         'notify_job_create_to_done_ms': dist(done_lat),
         'push_jobs': len(pj), 'push_job_results': dict(collections.Counter(j['result'] or j['status'] for j in pj)),
         'alimtalk_rows': len(am), 'alimtalk_status': dict(collections.Counter(a['status'] for a in am)),
+        # 알림톡으로 실제 넘어간 건(N3는 확인된 호출을 SKIPPED로 남긴다)과 호출 대비 비율
+        'alimtalk_handed': sum(1 for a in am if a['status'] != 'SKIPPED'),
+        'alimtalk_ratio': round(sum(1 for a in am if a['status'] != 'SKIPPED') / len(ok), 4) if ok else None,
         'queue_refresh_jobs': dict(collections.Counter(f"{j['kind']}:{j['result'] or j['status']}" for j in qj)),
         'queue_sent': sum(int(j['sent_count'] or 0) for j in qj if j['kind'] == 'QUEUE'),
         'queue_recipients': sum(int(j['recipients'] or 0) for j in qj if j['kind'] == 'QUEUE'),
