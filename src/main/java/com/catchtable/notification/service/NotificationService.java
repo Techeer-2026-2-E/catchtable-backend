@@ -32,7 +32,10 @@ public class NotificationService {
     public SseEmitter subscribe(Long memberId, Long lastEventId)
     {
         SseEmitter emitter=new SseEmitter(TIMEOUT_MILLIS);
-        Runnable remove = () -> emitterRepository.delete(memberId, emitter);
+        Runnable remove = () -> {
+            emitterRepository.delete(memberId, emitter);
+            cluster.disconnected(memberId); // 이 앱에 남은 연결이 없으면 연결 행을 바로 지운다
+        };
         emitter.onCompletion(remove);
         emitter.onTimeout(emitter::complete);
         emitter.onError(e -> remove.run());

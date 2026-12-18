@@ -64,6 +64,10 @@ public class NotificationJobSender {
         var outcome = sendToMember(job.getKind(), job.getMemberId(), body.get("eventId").asText(),
                 job.getEventType().name(), body, checkClaim);
         requireDeliveryOutcome(outcome == SseConnectionWriter.Outcome.RETRY);
+        if (outcome == SseConnectionWriter.Outcome.CLOSED && cluster.connectedElsewhere(job.getMemberId())) {
+            // N1: 회원이 다른 앱으로 옮겼다. NO_CONNECTION으로 끝내지 않고 그 앱이 가져가게 넘긴다 (검토 M1)
+            throw new HandOff();
+        }
         return outcome == SseConnectionWriter.Outcome.SENT ? NotificationJobResult.SENT : NotificationJobResult.NO_CONNECTION;
     }
 
@@ -148,6 +152,13 @@ public class NotificationJobSender {
 
     private void requireDeliveryOutcome(boolean retry) {
         if (retry) throw new DeliveryRetry();
+    }
+
+    // 이 앱에는 연결이 없고 다른 살아 있는 앱에 있다. 워커가 작업을 PENDING으로 되돌린다
+    static final class HandOff extends RuntimeException {
+        HandOff() {
+            super("수신자 연결이 다른 앱에 있어 작업을 넘깁니다.", null, false, false);
+        }
     }
 
     // 쓰기 기한 초과·전송 풀 포화. 느린 연결은 이미 닫혔으므로 워커가 곧 다시 시도한다.

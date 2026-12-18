@@ -6,6 +6,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import lombok.extern.slf4j.Slf4j;
+import com.catchtable.notification.entity.NotificationJobKind;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -17,6 +22,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 // N3 단계적 전달 (notification.staged.enabled). SSE → (3초 안에 확인 없으면) 웹 푸시 → (호출만, 30초 안에 확인 없으면) 알림톡.
 // 다음 단계는 업무 TX에서 "보류"(먼 미래 시각)로 미리 저장하고, 앞 단계 결과를 기록하는 TX에서 실행 시각을 정한다.
@@ -37,10 +46,15 @@ public class NotificationStages {
     private final ObjectMapper mapper;
     private final Clock clock;
     private final MeterRegistry meters;
+    private final ObjectProvider<NotificationJobWorker> workers; // 워커 → 처리기 → 단계의 순환을 피해 늦게 찾는다
+    private final ScheduledExecutorService timers = Executors.newSingleThreadScheduledExecutor(
+            Thread.ofPlatform().daemon().name("notification-stage-timer").factory());
 
+    @Autowired
     public NotificationStages(@Value("${notification.staged.enabled:false}") boolean enabled,
                               @Value("${notification.replay.enabled:false}") boolean replayEnabled,
-                              JdbcTemplate jdbc, ObjectMapper mapper, Clock clock, MeterRegistry meters) {
+                              JdbcTemplate jdbc, ObjectMapper mapper, Clock clock, MeterRegistry meters,
+                              ObjectProvider<NotificationJobWorker> workers) {
         // 확인 API는 알림함 id(= N2의 SSE eventId)로 알림을 가리킨다. N2 없이 켜면 탭이 확인할 수 없어
         // 모든 알림이 3초 뒤 푸시·알림톡으로 넘어가므로, 조용히 잘못 동작하는 대신 기동을 막는다
         if (enabled && !replayEnabled) {
@@ -52,25 +66,36 @@ public class NotificationStages {
         this.mapper = mapper;
         this.clock = clock;
         this.meters = meters;
+        this.workers = workers;
     }
 
     public boolean enabled() {
         return enabled;
     }
 
-    // 작업 결과를 기록하는 TX 안에서 호출 (NotificationJobProcessor). 다음 단계의 실행 시각을 정한다
+    // 작업 결과를 기록하는 TX 안에서 호출 (NotificationJobProcessor). 다음 단계의 실행 시각을 정한다.
+    // 끈 앱도 켠 앱이 남긴 보류 단계를 바로 풀어 기존 동시 발송처럼 만든다 (검토 M3: 켠 앱·끈 앱이 섞인 경우)
     void finished(NotificationJob job) {
-        if (!enabled) return;
         OffsetDateTime at = job.getFinishedAt();
         switch (job.getKind()) {
             case NOTIFY -> {
-                // SSE로 썼으면 3초 기다려 확인을 받고, 연결이 없었으면(또는 보낼 수 없었으면) 바로 다음 단계
-                OffsetDateTime next = job.getResult() == NotificationJobResult.SENT ? at.plus(SSE_ACK_WINDOW) : at;
                 String pushKey = job.getJobKey() + ":PUSH";
-                jdbc.update("""
+                if (!enabled) {
+                    if (jdbc.update("""
+                            update notification_job set not_before = null
+                            where kind = 'PUSH' and job_key = ? and status = 'PENDING' and not_before is not null
+                            """, pushKey) > 0) wakePushAfterCommit(at);
+                    releaseAlimtalk(job, at);
+                    return;
+                }
+                // SSE로 썼으면 3초 기다려 확인을 받고, 연결이 없었으면(또는 보낼 수 없었으면) 바로 다음 단계.
+                // 이미 더 이른 시각(호출의 생성 + 3초 상한)이 정해져 있으면 그대로 둔다
+                OffsetDateTime next = job.getResult() == NotificationJobResult.SENT ? at.plus(SSE_ACK_WINDOW) : at;
+                int released = jdbc.update("""
                         update notification_job set not_before = ?
-                        where kind = 'PUSH' and job_key = ? and status = 'PENDING' and not_before = ?
-                        """, next, pushKey, HELD);
+                        where kind = 'PUSH' and job_key = ? and status = 'PENDING' and not_before > ?
+                        """, next, pushKey, next);
+                if (released > 0) wakePushAfterCommit(next);
                 Boolean hasPush = jdbc.queryForObject(
                         "select exists (select 1 from notification_job where kind = 'PUSH' and job_key = ?)",
                         Boolean.class, pushKey);
@@ -78,12 +103,60 @@ public class NotificationStages {
                 if (!Boolean.TRUE.equals(hasPush)) releaseAlimtalk(job, next);
             }
             case PUSH -> {
+                if (!enabled) {
+                    releaseAlimtalk(job, at);
+                    return;
+                }
                 if (job.getResult() == NotificationJobResult.ACKED) return;
                 releaseAlimtalk(job, job.getResult() == NotificationJobResult.SENT ? at.plus(PUSH_ACK_WINDOW) : at);
                 afterCommit(() -> meters.counter("notification.staged.escalations", "to", "push").increment());
             }
-            case REFRESH, QUEUE -> { }
+            case REFRESH, QUEUE, REFRESH_APP, QUEUE_APP -> { }
         }
+    }
+
+    // 끈 상태로 기동하면 켠 상태에서 남은 보류 단계를 모두 푼다(기존 동시 발송과 같게). W3의 clearWhenDisabled와 같은 방식
+    @PostConstruct
+    void releaseHeldWhenDisabled() {
+        if (enabled) return;
+        try {
+            int pushes = jdbc.update("""
+                    update notification_job set not_before = null
+                    where kind = 'PUSH' and status = 'PENDING' and not_before is not null
+                    """);
+            int alimtalks = jdbc.update("""
+                    update alimtalk_outbox set next_attempt_at = ?, updated_at = ?
+                    where status = 'PENDING' and next_attempt_at = ?
+                    """, OffsetDateTime.now(clock), OffsetDateTime.now(clock), HELD);
+            if (pushes + alimtalks > 0) {
+                log.info("단계적 전달 꺼짐: 보류 단계 해제 push={}, alimtalk={}", pushes, alimtalks);
+            }
+        } catch (RuntimeException e) {
+            log.warn("보류 단계 해제 실패, 결과 기록 때 건별로 풀린다: {}", e.toString());
+        }
+    }
+
+    // 다음 단계가 정해진 TX가 커밋되면 PUSH 레인을 그 시각에 깨운다 (검토 M4). 안전망(1초)을 기다리지 않는다
+    void wakePushAfterCommit(OffsetDateTime at) {
+        afterCommit(() -> {
+            NotificationJobWorker worker = workers == null ? null : workers.getIfAvailable();
+            if (worker == null) return;
+            long delay = Math.max(0, Duration.between(OffsetDateTime.now(clock), at).toMillis());
+            if (delay == 0) {
+                worker.wake(NotificationJobKind.PUSH);
+            } else {
+                try {
+                    timers.schedule(() -> worker.wake(NotificationJobKind.PUSH), delay, TimeUnit.MILLISECONDS);
+                } catch (RejectedExecutionException stopped) {
+                    // 종료 중
+                }
+            }
+        });
+    }
+
+    @PreDestroy
+    void stopTimers() {
+        timers.shutdownNow();
     }
 
     private void releaseAlimtalk(NotificationJob job, OffsetDateTime at) {

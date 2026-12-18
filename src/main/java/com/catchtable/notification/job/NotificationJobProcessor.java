@@ -66,6 +66,16 @@ public class NotificationJobProcessor {
         return repository.renewCurrentAttempt(job.getId(), job.getAttemptCount(), now, now.plus(lease)) == 1;
     }
 
+    // 다른 앱에 연결된 수신자의 NOTIFY를 되돌린다 (N1, 검토 M1). 시도 횟수는 그대로 두어 앱 사이를 오가도
+    // 최대 횟수에서 끝난다. 이 앱의 연결 행을 지우고, 커밋되면 다른 앱을 깨운다
+    @Transactional
+    public void handOff(NotificationJob job) {
+        if (repository.releaseClaim(job.getId(), job.getAttemptCount()) == 1) {
+            cluster.forget(job.getMemberId());
+            cluster.signal(NotificationJobKind.NOTIFY);
+        }
+    }
+
     // NOTIFY 결과 기록
     @Transactional
     public void complete(Long jobId, int attempt, NotificationJobResult result) {
@@ -105,10 +115,10 @@ public class NotificationJobProcessor {
 
     private boolean hasNewerPending(NotificationJob job) {
         return switch (job.getKind()) {
-            case REFRESH -> repository.existsByKindAndStoreIdAndInstanceIdAndStatus(
-                    NotificationJobKind.REFRESH, job.getStoreId(), job.getInstanceId(), NotificationJobStatus.PENDING);
-            case QUEUE -> repository.existsByKindAndStoreIdAndWaitingDateAndInstanceIdAndStatus(
-                    NotificationJobKind.QUEUE, job.getStoreId(), job.getWaitingDate(), job.getInstanceId(),
+            case REFRESH, REFRESH_APP -> repository.existsByKindAndStoreIdAndInstanceIdAndStatus(
+                    job.getKind(), job.getStoreId(), job.getInstanceId(), NotificationJobStatus.PENDING);
+            case QUEUE, QUEUE_APP -> repository.existsByKindAndStoreIdAndWaitingDateAndInstanceIdAndStatus(
+                    job.getKind(), job.getStoreId(), job.getWaitingDate(), job.getInstanceId(),
                     NotificationJobStatus.PENDING);
             case NOTIFY, PUSH -> false;
         };
