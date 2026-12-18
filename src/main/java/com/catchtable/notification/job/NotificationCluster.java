@@ -118,7 +118,8 @@ public class NotificationCluster {
     // REFRESH·QUEUE 원래 작업을 처리할 때: 수신자 연결이 있는 다른 앱마다 그 앱 몫의 작업을 만든다.
     // 이 앱 몫은 호출한 쪽이 바로 보낸다. 반환값은 작업을 만든 앱 수
     public int forward(NotificationJob job, Collection<Long> recipients) {
-        if (!enabled || job.getInstanceId() != null || recipients.isEmpty()) return 0;
+        boolean root = job.getKind() == NotificationJobKind.REFRESH || job.getKind() == NotificationJobKind.QUEUE;
+        if (!enabled || !root || recipients.isEmpty()) return 0; // 앱 몫(REFRESH_APP·QUEUE_APP)은 다시 나누지 않는다
         Integer count = tx.execute(status -> {
             List<String> others = jdbc.queryForList("""
                     select distinct instance_id from notification_connection

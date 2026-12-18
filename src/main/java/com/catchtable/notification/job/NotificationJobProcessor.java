@@ -105,10 +105,10 @@ public class NotificationJobProcessor {
 
     private boolean hasNewerPending(NotificationJob job) {
         return switch (job.getKind()) {
-            case REFRESH -> repository.existsByKindAndStoreIdAndInstanceIdAndStatus(
-                    NotificationJobKind.REFRESH, job.getStoreId(), job.getInstanceId(), NotificationJobStatus.PENDING);
-            case QUEUE -> repository.existsByKindAndStoreIdAndWaitingDateAndInstanceIdAndStatus(
-                    NotificationJobKind.QUEUE, job.getStoreId(), job.getWaitingDate(), job.getInstanceId(),
+            case REFRESH, REFRESH_APP -> repository.existsByKindAndStoreIdAndInstanceIdAndStatus(
+                    job.getKind(), job.getStoreId(), job.getInstanceId(), NotificationJobStatus.PENDING);
+            case QUEUE, QUEUE_APP -> repository.existsByKindAndStoreIdAndWaitingDateAndInstanceIdAndStatus(
+                    job.getKind(), job.getStoreId(), job.getWaitingDate(), job.getInstanceId(),
                     NotificationJobStatus.PENDING);
             case NOTIFY, PUSH -> false;
         };

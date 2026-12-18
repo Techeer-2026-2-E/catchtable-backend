@@ -82,7 +82,7 @@ public class NotificationStages {
                 releaseAlimtalk(job, job.getResult() == NotificationJobResult.SENT ? at.plus(PUSH_ACK_WINDOW) : at);
                 afterCommit(() -> meters.counter("notification.staged.escalations", "to", "push").increment());
             }
-            case REFRESH, QUEUE -> { }
+            case REFRESH, QUEUE, REFRESH_APP, QUEUE_APP -> { }
         }
     }
 

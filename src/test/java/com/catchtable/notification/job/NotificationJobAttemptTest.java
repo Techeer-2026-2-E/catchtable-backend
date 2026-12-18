@@ -121,12 +121,15 @@ class NotificationJobAttemptTest {
             case NOTIFY -> jobs.insertNotifyIfAbsent("attempt-" + owner, owner, "RESERVATION_CANCELED", 1L, null, "{}", now);
             case REFRESH -> jobs.coalesceRefresh(store, now);
             case QUEUE -> jobs.coalesceQueue(store, DAY, now);
+            case REFRESH_APP -> jobs.insertRefreshForInstance(store, "attempt-app", now);
+            case QUEUE_APP -> jobs.insertQueueForInstance(store, DAY, "attempt-app", now);
             case PUSH -> jobs.insertPushIfAbsent("attempt-" + owner + ":PUSH", owner, "RESERVATION_CANCELED", 1L, null, "{}", now);
         }
     }
 
     private static boolean isFanout(NotificationJobKind kind) {
-        return kind == NotificationJobKind.REFRESH || kind == NotificationJobKind.QUEUE;
+        return kind == NotificationJobKind.REFRESH || kind == NotificationJobKind.QUEUE
+                || kind == NotificationJobKind.REFRESH_APP || kind == NotificationJobKind.QUEUE_APP;
     }
 
     private NotificationJob claim(NotificationJobKind kind) {
@@ -144,7 +147,7 @@ class NotificationJobAttemptTest {
                     delivered ? NotificationJobResult.SENT : NotificationJobResult.NO_CONNECTION);
             case PUSH -> processor.complete(job.getId(), job.getAttemptCount(),
                     delivered ? NotificationJobResult.SENT : NotificationJobResult.NO_SUBSCRIPTION);
-            case REFRESH, QUEUE -> processor.completeFanout(job.getId(), job.getAttemptCount(), 1, delivered ? 1 : 0);
+            case REFRESH, QUEUE, REFRESH_APP, QUEUE_APP -> processor.completeFanout(job.getId(), job.getAttemptCount(), 1, delivered ? 1 : 0);
         }
     }
 }

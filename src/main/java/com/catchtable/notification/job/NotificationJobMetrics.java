@@ -64,7 +64,7 @@ public class NotificationJobMetrics {
     static String lane(NotificationJobKind kind) {
         return switch (kind) {
             case NOTIFY -> "notify";
-            case REFRESH, QUEUE -> "fanout";
+            case REFRESH, QUEUE, REFRESH_APP, QUEUE_APP -> "fanout";
             case PUSH -> "push";
         };
     }
