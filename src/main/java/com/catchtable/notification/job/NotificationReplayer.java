@@ -78,20 +78,31 @@ public class NotificationReplayer {
         this.events = meters.counter("notification.replay.events");
     }
 
-    // Last-Event-ID 헤더가 우선, 숫자가 아니면(이전 서버의 UUID 등) 쿼리 lastEventId, 그것도 아니면 재전송 없음
+    // Last-Event-ID 헤더가 우선, 숫자가 아니면(이전 서버의 UUID 등) 쿼리 lastEventId, 그것도 아니면 재전송 없음.
+    // 0은 알림함이 비어 있던 회원의 connect id라 유효한 기준이다(그 뒤 모든 알림, 최근 LIMIT건)
     public static Long lastEventId(String header, String query) {
-        Long fromHeader = positive(header);
-        return fromHeader != null ? fromHeader : positive(query);
+        Long fromHeader = nonNegative(header);
+        return fromHeader != null ? fromHeader : nonNegative(query);
     }
 
-    private static Long positive(String value) {
+    private static Long nonNegative(String value) {
         if (value == null || value.isBlank()) return null;
         try {
             long id = Long.parseLong(value.trim());
-            return id > 0 ? id : null;
+            return id >= 0 ? id : null;
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    // connect 이벤트의 id. 알림을 한 번도 받지 않고 끊긴 회원도 재접속 때 Last-Event-ID를 보내게 한다.
+    // 재접속이면 받은 기준을 그대로 둔다(최대값으로 앞서가면 재전송 전에 끊길 때 그 사이 알림을 잃는다). 꺼져 있으면 null(id 없음)
+    public String connectId(Long memberId, Long lastEventId) {
+        if (!enabled) return null;
+        if (lastEventId != null) return String.valueOf(lastEventId);
+        return String.valueOf(jdbc.queryForObject(
+                "select coalesce(max(id), 0) from notification where member_id = ? and deleted_at is null",
+                Long.class, memberId));
     }
 
     // 구독이 준비되어 실시간 전송 대상에 들어간 뒤 호출. 그 사이 실시간 알림이 먼저 갈 수 있지만 빠지지는 않는다
