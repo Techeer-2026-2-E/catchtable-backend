@@ -30,7 +30,7 @@ if (MODE === 'calibrate') {
   scenarios.healthy = { executor: 'constant-vus', vus: 50, duration: '15s', startTime: '10s', exec: 'healthy', tags: { phase: 'healthy' } };
 } else {
   for (const [p, s, d] of PHASES) {
-    scenarios[p] = stage(p, s, d, RATE, 50);
+    scenarios[p] = stage(p, s, d, RATE, Number(__ENV.VUS || 50));
     scenarios['w_' + p] = stage('w_' + p, s, d, WRITE_RATE, 20);
   }
 }

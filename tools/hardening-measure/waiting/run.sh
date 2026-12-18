@@ -20,6 +20,7 @@ while :; do hm=$(TZ=Asia/Seoul date +%H%M); [ "$hm" -ge 2354 ] || [ "$hm" -le 00
 out=../results/waiting/raw/$jar-$sw/${n}app-$case-r$rep; rm -rf "$out"; mkdir -p "$out"
 base; fresh waiting; apps "$jar" "$n" cth_run "$sw"
 psqlc cth_run -c "SELECT enable_waiting_intake(1,current_date,$cap), enable_waiting_intake(2,current_date,1000)" > "$out/enable.txt"
+cp "switches/$sw.loadgen" "$out/" 2>/dev/null || true # 부하 생성기 추가 옵션(-sse, -ack)
 meta "$out" waiting "$jar" "$sw" "$n" "case=$case users=$users window=$window capacity=$cap bg=store2 5/s rep=$rep" "$jar-$sw-${n}app-$case-r$rep"
 set_run "$jar-$sw-${n}app-$case-r$rep"
 pg_sampler_start "$out/pg.txt" "SELECT extract(epoch FROM clock_timestamp()),
@@ -28,7 +29,7 @@ pg_sampler_start "$out/pg.txt" "SELECT extract(epoch FROM clock_timestamp()),
   (SELECT count(*) FROM pg_stat_activity WHERE datname='cth_run' AND state='active' AND application_name LIKE 'cth-app-%')"
 echo "load_start=$(date +%s)" >> "$out/meta.txt"
 tool eclipse-temurin:21-jre ./loadgen/loadgen waiting -base http://cth-lb -store 1 -members 10001 -users $users -window $window \
-  -bg-store 2 -bg-members 30001 -bg-rate 5 -out "$out/client.jsonl" 2> "$out/loadgen.err" || echo "loadgen exit=$?" >> "$out/meta.txt"
+  -bg-store 2 -bg-members 30001 -bg-rate 5 $(cat "switches/$sw.loadgen" 2>/dev/null) -out "$out/client.jsonl" 2> "$out/loadgen.err" || echo "loadgen exit=$?" >> "$out/meta.txt"
 echo "load_end=$(date +%s)" >> "$out/meta.txt"
 # 남은 표가 다 발급될 때까지 최대 120초 더 본다.
 for _ in $(seq 1 120); do

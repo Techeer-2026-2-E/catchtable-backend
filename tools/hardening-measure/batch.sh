@@ -6,7 +6,7 @@ topic=$1 jar=$2 sw=$3; shift 3; ns=${*:-1 3}
 log=../results/$topic/batch-$jar-$sw.log; mkdir -p "$(dirname "$log")"
 case $topic in
   waiting) cases="open1s spread10s limit" ;;
-  redis-outage) cases="refuse pause" ;;
+  redis-outage) cases=${CASES:-"refuse pause"} ;; # 고부하: CASES="refuse-hi pause-hi"
   notification) cases="all" ;;
 esac
 for n in $ns; do for c in $cases; do for r in 1 2 3; do

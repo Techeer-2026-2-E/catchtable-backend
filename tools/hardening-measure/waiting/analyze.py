@@ -28,6 +28,7 @@ first = [r['resp'] - r['send'] for r in burst if not r.get('err')]
 first_ok = [r['resp'] - r['send'] for r in accepted]
 first_429 = [r['resp'] - r['send'] for r in burst if r['status'] == 429]
 number = [r['number'] - r['send'] for r in accepted if r.get('number')]
+event = [r['eventAt'] - r['send'] for r in accepted if r.get('eventAt')]  # W1: 번호 발급 SSE 이벤트 수신까지
 no_number = [r for r in accepted if not r.get('number')]
 lag = [r['send'] - r['sched'] for r in burst]
 sent_in_window = sum(1 for r in burst if window_ms is None or r['send'] <= window_ms) if burst else 0
@@ -72,7 +73,7 @@ summary = {
     'burst': {'requests': len(burst), 'status': dict(status), 'sent_within_window': sent_in_window,
               'generator_lag_ms': dist(lag),
               'first_response_all': dist(first), 'first_response_accepted': dist(first_ok), 'first_response_429': dist(first_429),
-              'number_confirm': dist(number), 'accepted_without_number': len(no_number),
+              'number_confirm': dist(number), 'number_event': dist(event), 'accepted_without_number': len(no_number),
               'polls': dist([r['polls'] for r in accepted]), 'poll_errors': sum(r['pollErrors'] for r in accepted),
               'retry_after_429': dict(collections.Counter(r.get('retryAfter') for r in r429)),
               'retry_after_202': dict(collections.Counter(r.get('retryAfter') for r in accepted if r['status'] == 202))},

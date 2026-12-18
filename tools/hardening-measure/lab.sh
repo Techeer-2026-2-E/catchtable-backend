@@ -49,7 +49,7 @@ monitoring() {
   docker inspect cth-prometheus >/dev/null 2>&1 || run_d --name cth-prometheus --network-alias prometheus --cpus 0.5 --memory 512m \
     -p 127.0.0.1:19090:9090 -v "$PWD/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro" -v "$PWD/state/targets:/etc/prometheus/targets:ro" -v cth-prom-data:/prometheus \
     prom/prometheus:v3.16.0 --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.retention.time=60d
-  docker inspect cth-renderer >/dev/null 2>&1 || run_d --name cth-renderer --cpus 1 --memory 768m -e AUTH_TOKEN=cth-local-render grafana/grafana-image-renderer:latest
+  docker inspect cth-renderer >/dev/null 2>&1 || run_d --name cth-renderer --cpus 2 --memory 1g -e AUTH_TOKEN=cth-local-render grafana/grafana-image-renderer:latest
   docker inspect cth-grafana >/dev/null 2>&1 || run_d --name cth-grafana --cpus 0.5 --memory 384m -p 127.0.0.1:13000:3000 \
     -e GF_SECURITY_ADMIN_PASSWORD=$GRAFANA_PASSWORD -e GF_RENDERING_SERVER_URL=http://cth-renderer:8081/render -e GF_RENDERING_RENDERER_TOKEN=cth-local-render \
     -e GF_RENDERING_CALLBACK_URL=http://cth-grafana:3000/ -e GF_DATE_FORMATS_DEFAULT_TIMEZONE=Asia/Seoul \
