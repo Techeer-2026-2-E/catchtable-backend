@@ -11,6 +11,7 @@ jar=$1 sw=$2 n=$3 rep=$5
 while :; do hm=$(TZ=Asia/Seoul date +%H%M); [ "$hm" -ge 2354 ] || [ "$hm" -le 0003 ] && { sleep 30; continue; }; break; done
 out=../results/notification/raw/$jar-$sw/${n}app-r$rep; rm -rf "$out"; mkdir -p "$out"
 base; fresh notification; apps "$jar" "$n" cth_run "$sw"
+cp "switches/$sw.loadgen" "$out/" 2>/dev/null || true # 부하 생성기 추가 옵션(-ack)
 meta "$out" notification "$jar" "$sw" "$n" "scenes=connected-10,connected-100,connected-500,churn-100,offline-100 rep=$rep" "$jar-$sw-${n}app-r$rep"
 set_run "$jar-$sw-${n}app-r$rep"
 pg_sampler_start "$out/pg.txt" "SELECT extract(epoch FROM clock_timestamp()),
@@ -20,7 +21,7 @@ pg_sampler_start "$out/pg.txt" "SELECT extract(epoch FROM clock_timestamp()),
 scene() { # <이름> <매장> <인원> <호출> <간격> <mode>
   echo "$1 $(python3 -c 'import time;print(time.time())')" >> "$out/scenes.txt"
   tool eclipse-temurin:21-jre ./loadgen/loadgen notify -base http://cth-lb -store "$2" -owner "$2" -members $(($2*1000+1)) \
-    -n "$3" -calls "$4" -interval "$5" -mode "$6" -out "$out/$1.jsonl" 2> "$out/$1.err" || echo "$1 loadgen exit=$?" >> "$out/meta.txt"
+    -n "$3" -calls "$4" -interval "$5" -mode "$6" $(cat "switches/$sw.loadgen" 2>/dev/null) -out "$out/$1.jsonl" 2> "$out/$1.err" || echo "$1 loadgen exit=$?" >> "$out/meta.txt"
   echo "$1-end $(python3 -c 'import time;print(time.time())')" >> "$out/scenes.txt"
   sleep 3
 }

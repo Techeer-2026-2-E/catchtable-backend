@@ -1,7 +1,7 @@
 """회차마다 Grafana 패널 PNG를 남긴다. Mac mini의 lab 폴더에서: python3 dash.py <topic> <회차 폴더...>
 배포 대시보드(monitoring/dashboards)의 패널을 그대로 복사해 주제별 대시보드 cth-<topic>을 만들고, Y축 범위만 아래 값으로 고정한다.
 전후 비교 PNG는 같은 패널·같은 Y축·같은 길이의 시간 범위(회차 시작 기준)다. 값이 축을 넘으면 YMAX를 올리고 전후를 모두 다시 그린다."""
-import base64, json, os, sys, urllib.parse, urllib.request
+import base64, concurrent.futures, json, os, sys, time, urllib.error, urllib.parse, urllib.request
 
 GRAFANA = 'http://127.0.0.1:13000'
 AUTH = 'Basic ' + base64.b64encode(b'admin:cth-local').decode()
@@ -29,9 +29,14 @@ SRC = {'backend': 'backend.json', 'jvm': 'jvm.json', 'postgresql': 'postgresql.j
 
 
 def call(method, path, body=None):
-    req = urllib.request.Request(GRAFANA + path, method=method, data=json.dumps(body).encode() if body else None,
-                                 headers={'Authorization': AUTH, 'Content-Type': 'application/json'})
-    return urllib.request.urlopen(req, timeout=120).read()
+    for attempt in range(8):  # 렌더러가 동시 요청을 429로 거절하면 잠시 뒤 다시 요청한다
+        req = urllib.request.Request(GRAFANA + path, method=method, data=json.dumps(body).encode() if body else None,
+                                     headers={'Authorization': AUTH, 'Content-Type': 'application/json'})
+        try:
+            return urllib.request.urlopen(req, timeout=120).read()
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or attempt == 7: raise
+            time.sleep(2 * (attempt + 1))
 
 
 def build(topic):
@@ -69,16 +74,24 @@ def render(topic, run):
     t = start_of(run, topic); a, b = WINDOW[topic]
     run_id = next(l.split('=', 1)[1] for l in open(f'{run}/meta.txt').read().split('\n') if l.startswith('run_id='))
     os.makedirs(f'{run}/panels', exist_ok=True)
-    for i, (src, pid, _) in enumerate(PANELS[topic]):
+
+    def one(i, src, pid):
         q = urllib.parse.urlencode({'orgId': 1, 'panelId': i + 1, 'from': int((t + a) * 1000), 'to': int((t + b) * 1000),
                                     'width': 1000, 'height': 360, 'tz': 'Asia/Seoul', 'var-run': run_id})
         png = call('GET', f'/render/d-solo/cth-{topic}/x?{q}')
         open(f'{run}/panels/{i + 1:02d}-{src}-{pid}.png', 'wb').write(png)
 
+    with concurrent.futures.ThreadPoolExecutor(2) as ex:  # 렌더러가 패널 여러 개를 함께 그린다
+        list(ex.map(lambda x: one(*x), [(i, src, pid) for i, (src, pid, _) in enumerate(PANELS[topic])]))
+
 
 if __name__ == '__main__':
     topic = sys.argv[1]
     build(topic)
+    redo = os.environ.get('REDO') == '1'  # 기본은 패널이 다 있는 회차를 건너뛴다(Y축을 바꿨으면 REDO=1)
     for run in sys.argv[2:]:
-        render(topic, run.rstrip('/'))
-        print('rendered', run)
+        run = run.rstrip('/')
+        if not redo and len([f for f in os.listdir(f'{run}/panels') if f.endswith('.png')] if os.path.isdir(f'{run}/panels') else []) == len(PANELS[topic]):
+            continue
+        render(topic, run)
+        print('rendered', run, flush=True)

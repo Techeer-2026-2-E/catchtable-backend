@@ -7,11 +7,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source ./lab.sh
 
-k6run() { # <out> <mode> <rate>
+k6run() { # <out> <mode> <rate> [vus]
   tool --name cth-k6 grafana/k6:0.54.0 run --quiet --no-summary --out "csv=$1/k6.csv.gz" \
     -e APPS=http://cth-lb -e STORE_MIN="$(psqlc cth_run -c "SELECT min(id) FROM store WHERE name LIKE 'lt-store-%'")" \
     -e CUST_MIN="$(psqlc cth_run -c "SELECT min(id) FROM member WHERE email LIKE 'cth-cust-%'")" \
-    -e MODE="$2" -e RATE="$3" -e WRITE_RATE=10 redis-outage/lt.js
+    -e MODE="$2" -e RATE="$3" -e VUS="${4:-50}" -e WRITE_RATE=10 redis-outage/lt.js
 }
 
 if [ "$1" = calibrate ]; then
@@ -21,16 +21,18 @@ if [ "$1" = calibrate ]; then
   python3 redis-outage/analyze.py "$out" --calibrate; exit
 fi
 
-jar=$1 sw=$2 n=$3 fail=$4 rep=$5
-rate=${RATE:-$([ "$n" = 1 ] && echo 1350 || echo 500)}
-out=../results/redis-outage/raw/$jar-$sw/${n}app-$fail-r$rep; rm -rf "$out"; mkdir -p "$out"
+jar=$1 sw=$2 n=$3 case=$4 fail=${4%-hi} rep=$5
+# -hi: 도착률 2배(1대 2,700/초, 3대 1,000/초 — 보정 처리량의 약 85~95%)와 조회 VU 200
+rate=${RATE:-$([ "$n" = 1 ] && echo 1350 || echo 500)} vus=50
+[ "$case" != "$fail" ] && { rate=$((rate * 2)); vus=200; }
+out=../results/redis-outage/raw/$jar-$sw/${n}app-$case-r$rep; rm -rf "$out"; mkdir -p "$out"
 base; redis_up; fresh redis-outage; apps "$jar" "$n" cth_run "$sw"
-meta "$out" redis-outage "$jar" "$sw" "$n" "fail=$fail read_rate=$rate write_rate=10 rep=$rep" "$jar-$sw-${n}app-$fail-r$rep"
-set_run "$jar-$sw-${n}app-$fail-r$rep"
+meta "$out" redis-outage "$jar" "$sw" "$n" "fail=$fail read_rate=$rate read_vus=$vus write_rate=10 rep=$rep" "$jar-$sw-${n}app-$case-r$rep"
+set_run "$jar-$sw-${n}app-$case-r$rep"
 # 0.2초마다 이 DB의 앱 연결 상태(앱 이름으로 걸러 표본 연결은 빼고 센다)
 pg_sampler_start "$out/pg.txt" "SELECT extract(epoch FROM clock_timestamp()), count(*) FILTER (WHERE state='active'),
   count(*) FILTER (WHERE state<>'idle'), count(*) FROM pg_stat_activity WHERE datname='cth_run' AND application_name LIKE 'cth-app-%'"
-k6run "$out" run "$rate" > "$out/k6.log" 2>&1 &
+k6run "$out" run "$rate" "$vus" > "$out/k6.log" 2>&1 &
 k6=$!
 until docker inspect -f '{{.State.Running}}' cth-k6 2>/dev/null | grep -q true; do sleep 0.1; done
 python3 -c 'import time; print(time.time())' > "$out/k6_start_at"

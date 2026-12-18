@@ -62,6 +62,7 @@ for name, w in scenes.items():
         'delivered': len(lat), 'lost': lost, 'loss_ratio': round(lost / len(ok), 4) if ok else None,
         'lost_while_connected': lost_conn,
         'create_to_receive_ms': dist(lat),
+        'acks': dict(collections.Counter(str(r['status']) for r in recs if r['k'] == 'ack')),
         'sse_connects': sum(1 for e in evs if e['name'] == 'connect'), 'sse_connect_failures': dict(conn_status),
         'position_events': sum(1 for e in evs if e['name'] == 'WAITING_POSITION_CHANGED'),
         'notify_job_results': dict(collections.Counter(j['result'] or j['status'] for j in nj)),
