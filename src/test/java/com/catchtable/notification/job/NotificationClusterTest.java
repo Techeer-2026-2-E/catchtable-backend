@@ -1,0 +1,290 @@
+package com.catchtable.notification.job;
+
+import com.catchtable.notification.entity.NotificationJob;
+import com.catchtable.notification.entity.NotificationJobKind;
+import com.catchtable.notification.entity.NotificationJobResult;
+import com.catchtable.notification.repository.NotificationJobRepository;
+import com.catchtable.notification.repository.SseEmitterRepository;
+import com.catchtable.payment.PaymentTestData;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.*;
+
+// 같은 DB를 쓰는 앱 두 대(A, B)를 인스턴스 id만 다르게 흉내 낸다 (notification.cluster.enabled)
+@SpringBootTest
+class NotificationClusterTest {
+    private static final Set<NotificationJobKind> NOTIFY = Set.of(NotificationJobKind.NOTIFY);
+
+    @Autowired JdbcTemplate jdbc;
+    @Autowired TransactionTemplate tx;
+    @Autowired NotificationJobRepository jobs;
+    @Autowired NotificationJobMetrics metrics;
+    @Autowired NotificationJobSender contextSender;
+    @Autowired DataSourceProperties dataSource;
+
+    private final String suffix = UUID.randomUUID().toString().substring(0, 8);
+    private final SseEmitterRepository connectionsA = new SseEmitterRepository();
+    private final SseEmitterRepository connectionsB = new SseEmitterRepository();
+    private final List<Runnable> stops = new ArrayList<>();
+    private NotificationCluster appA;
+    private NotificationCluster appB;
+    private Long owner;
+    private Long store;
+    private Long member;
+
+    @BeforeEach
+    void prepare() {
+        appA = new NotificationCluster(true, "test-A-" + suffix, jdbc, tx, connectionsA, jobs);
+        appB = new NotificationCluster(true, "test-B-" + suffix, jdbc, tx, connectionsB, jobs);
+        var data = new PaymentTestData(jdbc);
+        owner = data.member("OWNER");
+        store = data.store(owner);
+        member = data.member("CUSTOMER");
+    }
+
+    @AfterEach
+    void cleanup() {
+        stops.forEach(Runnable::run);
+        jdbc.update("DELETE FROM notification_connection WHERE instance_id LIKE ?", "test-%-" + suffix);
+        new PaymentTestData(jdbc).deleteStore(store, List.of(owner, member));
+    }
+
+    @Test
+    void switchedOffIgnoresConnectionsOnOtherApps() {
+        appA.register(member);
+        long id = enqueueNotify();
+        var off = new NotificationCluster(false, "test-off-" + suffix, jdbc, tx, new SseEmitterRepository(), jobs);
+        assertThat(claimIds(processor(off), NOTIFY)).contains(id);
+        // 꺼져 있으면 등록도 하지 않는다
+        off.register(member);
+        assertThat(registered("test-off-" + suffix)).isZero();
+    }
+
+    @Test
+    void aJobForAMemberConnectedToAnotherAppIsLeftForThatApp() {
+        appA.register(member);
+        long id = enqueueNotify(); // 어느 앱이 만들었든 같은 테이블
+
+        assertThat(claimIds(processor(appB), NOTIFY)).doesNotContain(id);
+        assertThat(status(id)).isEqualTo("PENDING");
+        assertThat(claimIds(processor(appA), NOTIFY)).contains(id);
+    }
+
+    @Test
+    void aMemberConnectedNowhereIsFinishedRightAwayAsNoConnection() {
+        long id = enqueueNotify();
+        var claimed = claim(processor(appB), NOTIFY).stream().filter(j -> j.getId() == id).findFirst().orElseThrow();
+        // B에는 이 회원 연결이 없으므로 기다리지 않고 NO_CONNECTION
+        assertThat(contextSender.sendNotify(claimed, () -> {})).isEqualTo(NotificationJobResult.NO_CONNECTION);
+    }
+
+    @Test
+    void registrationsOfADeadAppExpire() {
+        appA.register(member);
+        jdbc.update("UPDATE notification_connection SET seen_at = now() - interval '16 seconds' WHERE instance_id = ?",
+                appA.instanceId());
+        long id = enqueueNotify();
+        assertThat(claimIds(processor(appB), NOTIFY)).contains(id);
+
+        // 오래된 행은 살아 있는 앱의 갱신이 지운다
+        jdbc.update("UPDATE notification_connection SET seen_at = now() - interval '2 minutes' WHERE instance_id = ?",
+                appA.instanceId());
+        appB.heartbeat();
+        assertThat(registered(appA.instanceId())).isZero();
+    }
+
+    @Test
+    void heartbeatKeepsOnlyCurrentConnections() {
+        var emitter = new SseEmitter();
+        connectionsA.save(member, emitter);
+        appA.heartbeat();
+        assertThat(registered(appA.instanceId())).isEqualTo(1);
+
+        connectionsA.delete(member, emitter);
+        appA.heartbeat();
+        assertThat(registered(appA.instanceId())).isZero();
+    }
+
+    @Test
+    void theSafetyNetDeliversWhenTheWakeSignalIsMissed() {
+        appA.register(member);
+        var senderA = sender(NotificationJobResult.SENT);
+        var senderB = sender(NotificationJobResult.NO_CONNECTION);
+        var workerA = worker(appA, senderA);
+        var workerB = worker(appB, senderB);
+        long id = enqueueNotify(); // 신호 없이 저장 (NOTIFY를 놓친 경우)
+
+        workerB.safetyNet();
+        verify(senderB, after(300).never()).sendNotify(argThat(j -> j.getId() == id), any());
+        workerA.safetyNet();
+        await().atMost(Duration.ofSeconds(5)).until(() -> "DONE".equals(status(id)));
+        assertThat(jobs.findById(id).orElseThrow().getResult()).isEqualTo(NotificationJobResult.SENT);
+    }
+
+    @Test
+    void fanoutIsForwardedToEveryOtherAppWithRecipients() {
+        appB.register(member);
+        var day = LocalDate.of(2030, 1, 3);
+        var created = OffsetDateTime.parse("2030-01-03T00:00:00Z");
+        jobs.coalesceQueue(store, day, created);
+        NotificationJob root = claim(processor(appA), Set.of(NotificationJobKind.QUEUE)).stream()
+                .filter(j -> store.equals(j.getStoreId())).findFirst().orElseThrow();
+
+        assertThat(appA.forward(root, List.of(member, owner))).isEqualTo(1);
+        assertThat(appA.forward(root, List.of(member))).isEqualTo(1); // 대기 중인 B 몫은 하나로 합쳐짐
+        Long child = jdbc.queryForObject("""
+                SELECT id FROM notification_job WHERE kind = 'QUEUE' AND store_id = ? AND instance_id = ?""",
+                Long.class, store, appB.instanceId());
+        assertThat(jobs.findById(child).orElseThrow().getCreatedAt()).isEqualTo(created);
+
+        assertThat(claimIds(processor(appA), Set.of(NotificationJobKind.QUEUE))).doesNotContain(child);
+        assertThat(claimIds(processor(appB), Set.of(NotificationJobKind.QUEUE))).contains(child);
+        // 앱별 작업은 다시 나누지 않는다
+        assertThat(appB.forward(jobs.findById(child).orElseThrow(), List.of(member))).isZero();
+    }
+
+    @Test
+    void aJobSavedOnAppBIsSentByAppAOnTheWakeSignal() {
+        appA.register(member);
+        var senderA = sender(NotificationJobResult.SENT);
+        var listenerA = new NotificationJobListener(appA, worker(appA, senderA), dataSource);
+        listenerA.start();
+        stops.add(listenerA::stop);
+        await().atMost(Duration.ofSeconds(5)).until(() -> jdbc.queryForObject(
+                "SELECT count(*) FROM pg_stat_activity WHERE application_name = ? AND query LIKE 'LISTEN%'",
+                Long.class, NotificationJobListener.applicationName(appA.instanceId())) == 1);
+
+        // B의 업무 TX: 작업 저장 + 신호. 안전망은 돌지 않는다
+        long id = tx.execute(s -> {
+            long saved = enqueueNotify();
+            appB.signal(NotificationJobKind.NOTIFY);
+            return saved;
+        });
+        await().atMost(Duration.ofSeconds(3)).until(() -> "DONE".equals(status(id)));
+        verify(senderA).sendNotify(argThat(j -> j.getId() == id), any());
+        assertThat(jobs.findById(id).orElseThrow().getResult()).isEqualTo(NotificationJobResult.SENT);
+    }
+
+    @Test
+    void theListenerWakesTheWorkerAndReconnects() {
+        var worker = mock(NotificationJobWorker.class);
+        var listener = new NotificationJobListener(appA, worker, dataSource);
+        listener.start();
+        stops.add(listener::stop);
+        verify(worker, timeout(5000)).wake(NotificationJobKind.QUEUE); // 연결 직후 한 번 확인
+
+        jdbc.queryForObject("SELECT pg_notify(?, ?)", Object.class, NotificationCluster.CHANNEL, "NOTIFY");
+        verify(worker, timeout(5000).times(2)).wake(NotificationJobKind.NOTIFY);
+
+        // 전용 연결이 끊겨도 다시 연결해 신호를 받는다
+        assertThat(jdbc.queryForObject("""
+                SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = ?""",
+                Long.class, NotificationJobListener.applicationName(appA.instanceId()))).isEqualTo(1);
+        verify(worker, timeout(5000).times(2)).wake(NotificationJobKind.QUEUE);
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            jdbc.queryForObject("SELECT pg_notify(?, ?)", Object.class, NotificationCluster.CHANNEL, "REFRESH");
+            verify(worker, atLeastOnce()).wake(NotificationJobKind.REFRESH);
+        });
+    }
+
+    @Test
+    void savedJobsSignalOtherAppsOnlyWhenSwitchedOn() {
+        var worker = mock(NotificationJobWorker.class);
+        var listener = new NotificationJobListener(appA, worker, dataSource);
+        listener.start();
+        stops.add(listener::stop);
+        verify(worker, timeout(5000)).wake(NotificationJobKind.QUEUE);
+
+        var off = new NotificationCluster(false, "test-off-" + suffix, jdbc, tx, new SseEmitterRepository(), jobs);
+        tx.executeWithoutResult(s -> off.signal(NotificationJobKind.REFRESH));
+        verify(worker, after(1500).never()).wake(NotificationJobKind.REFRESH);
+
+        tx.executeWithoutResult(s -> appB.signal(NotificationJobKind.REFRESH));
+        verify(worker, timeout(5000)).wake(eq(NotificationJobKind.REFRESH));
+    }
+
+    private long enqueueNotify() {
+        jobs.insertNotifyIfAbsent("cluster-" + suffix + ":" + member, member, "RESERVATION_CANCELED", 1L, null,
+                "{\"eventId\":\"cluster-" + suffix + "\"}", OffsetDateTime.now());
+        return jdbc.queryForObject("SELECT id FROM notification_job WHERE member_id = ? AND kind = 'NOTIFY'",
+                Long.class, member);
+    }
+
+    // 실제 앱처럼 claim·결과 기록이 각각 TX 하나에서 돈다
+    private NotificationJobProcessor processor(NotificationCluster cluster) {
+        return new NotificationJobProcessor(jobs, Clock.systemDefaultZone(), metrics, cluster) {
+            @Override
+            public ClaimBatch claim(Collection<NotificationJobKind> kinds, int limit, Duration lease, int maxAttempts) {
+                return tx.execute(s -> super.claim(kinds, limit, lease, maxAttempts));
+            }
+
+            @Override
+            public void complete(Long jobId, int attempt, NotificationJobResult result) {
+                tx.executeWithoutResult(s -> super.complete(jobId, attempt, result));
+            }
+
+            @Override
+            public void completeFanout(Long jobId, int attempt, int recipients, int sentCount) {
+                tx.executeWithoutResult(s -> super.completeFanout(jobId, attempt, recipients, sentCount));
+            }
+        };
+    }
+
+    // 다른 테스트가 남긴 작업을 함께 가져가도 정상 결과로 끝나게 한다
+    private static NotificationJobSender sender(NotificationJobResult notifyResult) {
+        var sender = mock(NotificationJobSender.class);
+        when(sender.sendNotify(any(), any())).thenReturn(notifyResult);
+        when(sender.sendQueue(any(), any())).thenReturn(new NotificationJobSender.FanoutResult(0, 0));
+        when(sender.sendRefresh(any(), any())).thenReturn(new NotificationJobSender.FanoutResult(0, 0));
+        return sender;
+    }
+
+    private NotificationJobWorker worker(NotificationCluster cluster, NotificationJobSender sender) {
+        var push = mock(PushJobSender.class);
+        when(push.send(any(), any())).thenReturn(NotificationJobResult.NO_SUBSCRIPTION);
+        var worker = new NotificationJobWorker(processor(cluster), sender, push,
+                Clock.systemDefaultZone(), true);
+        stops.add(worker::shutdown);
+        return worker;
+    }
+
+    private List<NotificationJob> claim(NotificationJobProcessor processor, Set<NotificationJobKind> kinds) {
+        return processor.claim(kinds, 100, NotificationJobWorker.LEASE, NotificationJobWorker.MAX_ATTEMPTS).jobs();
+    }
+
+    private List<Long> claimIds(NotificationJobProcessor processor, Set<NotificationJobKind> kinds) {
+        return claim(processor, kinds).stream().map(NotificationJob::getId).toList();
+    }
+
+    private String status(long id) {
+        return jdbc.queryForObject("SELECT status FROM notification_job WHERE id = ?", String.class, id);
+    }
+
+    private long registered(String instanceId) {
+        return jdbc.queryForObject("SELECT count(*) FROM notification_connection WHERE instance_id = ? AND member_id = ?",
+                Long.class, instanceId, member);
+    }
+}
