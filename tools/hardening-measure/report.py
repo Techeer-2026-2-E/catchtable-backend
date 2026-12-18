@@ -20,13 +20,21 @@ COLS = {
                 ('first_resp_p95_ms', 'burst.first_response_all.p95'), ('first_resp_p99_ms', 'burst.first_response_all.p99'),
                 ('accepted_first_resp_p95_ms', 'burst.first_response_accepted.p95'),
                 ('number_confirm_p50_ms', 'burst.number_confirm.p50'), ('number_confirm_p95_ms', 'burst.number_confirm.p95'),
-                ('number_confirm_p99_ms', 'burst.number_confirm.p99'), ('number_event_n', 'burst.number_event.n'),
+                ('number_confirm_p99_ms', 'burst.number_confirm.p99'), ('sse_subscribers', 'burst.sse_subscribers'),
+                ('number_sse_p95_ms', 'burst.number_confirm_sse.p95'), ('number_sse_p99_ms', 'burst.number_confirm_sse.p99'),
+                ('number_poll_p95_ms', 'burst.number_confirm_poll.p95'), ('number_poll_p99_ms', 'burst.number_confirm_poll.p99'),
+                ('number_event_n', 'burst.number_event.n'),
                 ('number_event_p95_ms', 'burst.number_event.p95'), ('number_event_p99_ms', 'burst.number_event.p99'), ('issue_complete_s', 'db.issue_complete_s'),
                 ('accepted_without_number', 'burst.accepted_without_number'), ('lost_after_2xx', 'db.lost_after_2xx'),
                 ('unissued', 'db.store1_unissued'), ('duplicate_numbers', 'db.duplicate_wait_numbers'),
                 ('duplicate_member', 'db.duplicate_member_waitings'), ('order_inversions', 'db.order_inversions'),
                 ('client_number_mismatch', 'db.client_number_mismatch'), ('rejected_429_first_resp_p95_ms', 'burst.first_response_429.p95'),
                 ('issued_while_429', 'db.issued_while_429'), ('storm_end_s', 'db.storm_end_s'), ('max_pending', 'db.max_pending'),
+                ('max_heap_used_mb', 'db.max_heap_used_mb'),
+                ('w1_registered_jobs', 'notify.registered_total'), ('w1_registered_by_result', 'notify.registered_by_result'),
+                ('notify_open_at_end', 'notify.open_at_end'), ('sse_connected', 'notify.client.connected'),
+                ('sse_got_number_event', 'notify.client.got_number_event'), ('sse_closed_before_number', 'notify.client.closed_before_number'),
+                ('sse_connect_failures', 'notify.client.connect_failures'),
                 ('other_store_during_requests', 'other_store.during.requests'), ('other_store_during_errors', 'other_store.during.errors'),
                 ('other_store_during_first_p95_ms', 'other_store.during.first_response.p95'),
                 ('other_store_before_first_p95_ms', 'other_store.before.first_response.p95'),
@@ -53,7 +61,8 @@ COLS = {
 
 # 핵심 표(summary.md 맨 위, summary-key.csv): 조건마다 세 회차의 중앙값과 범위
 KEY = {
-    'waiting': ['first_resp_p95_ms', 'first_resp_p99_ms', 'number_confirm_p95_ms', 'number_confirm_p99_ms', 'number_event_p95_ms',
+    'waiting': ['first_resp_p95_ms', 'first_resp_p99_ms', 'number_confirm_p95_ms', 'number_confirm_p99_ms', 'sse_subscribers',
+                'number_event_n', 'number_event_p95_ms', 'number_event_p99_ms', 'number_sse_p95_ms', 'number_sse_p99_ms', 'number_poll_p95_ms', 'number_poll_p99_ms',
                 'issue_complete_s', 'lost_after_2xx', 'unissued', 'duplicate_numbers', 'order_inversions',
                 'rejected_429_first_resp_p95_ms', 'issued_while_429', 'other_store_during_errors', 'other_store_during_first_p95_ms',
                 'other_store_after_errors', 'other_store_after_first_p95_ms'],
@@ -67,7 +76,7 @@ KEY = {
 
 rows = []
 for f in sorted(glob.glob(f'{root}/raw/*/*/summary.json')):
-    if 'calibrate' in f: continue
+    if 'calibrate' in f or '-diag' in f: continue  # 보정·진단 회차는 표에서 뺀다
     d = json.load(open(f)); run = os.path.dirname(f)
     variant = os.path.basename(os.path.dirname(run)); name = os.path.basename(run)
     cond, rep = name.rsplit('-r', 1)

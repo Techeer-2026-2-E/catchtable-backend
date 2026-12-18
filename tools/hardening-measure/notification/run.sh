@@ -37,6 +37,10 @@ psqlc cth_run -c "COPY (SELECT id, kind, member_id, store_id, event_type, status
   FROM notification_job ORDER BY id) TO STDOUT WITH CSV HEADER" > "$out/jobs.csv"
 psqlc cth_run -c "COPY (SELECT member_id, status, attempt_count, extract(epoch FROM created_at) AS created_epoch FROM alimtalk_outbox ORDER BY id) TO STDOUT WITH CSV HEADER" > "$out/alimtalk.csv"
 psqlc cth_run -c "COPY (SELECT member_id, count(*) AS n FROM notification GROUP BY member_id ORDER BY member_id) TO STDOUT WITH CSV HEADER" > "$out/inbox.csv" || true
-for i in $(seq 1 "$n"); do docker logs cth-app-$i 2>&1 | grep -E "ERROR|WARN" | tail -300 > "$out/app-$i.err.log" || true; done
+for i in $(seq 1 "$n"); do # 앱이 측정 중 죽었는지(종료 코드, 메모리 초과)와 마지막 로그를 남긴다
+  docker inspect -f "cth-app-$i running={{.State.Running}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} finished={{.State.FinishedAt}}" cth-app-$i >> "$out/apps-state.txt" 2>&1 || true
+  docker logs --tail 40 cth-app-$i > "$out/app-$i.tail.log" 2>&1 || true
+done
+for i in $(seq 1 "$n"); do docker logs cth-app-$i 2>&1 | grep -E "ERROR|WARN|OutOfMemory|Terminating" | tail -300 > "$out/app-$i.err.log" || true; done
 apps_down
 python3 notification/analyze.py "$out"
