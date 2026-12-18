@@ -147,7 +147,7 @@ class WaitingReceiptHttpTest {
                 .andExpect(jsonPath("$.waitNumber").doesNotExist()).andExpect(header().exists("Retry-After"))
                 .andReturn().getResponse().getHeader("Location");
         assertThat(location).startsWith(POST_PATH + "/receipts/");
-        apply(second,"full",2).andExpect(status().isTooManyRequests()).andExpect(header().exists("Retry-After"));
+        apply(second,"full",2).andExpect(status().isTooManyRequests()).andExpect(header().string("Retry-After","2"));
         jdbc.update("UPDATE store SET waiting_available=false WHERE id=?",store);
         apply(first,"another",2).andExpect(status().isOk()).andExpect(header().string("Location",location));
         apply(first,"first",3).andExpect(status().isConflict());

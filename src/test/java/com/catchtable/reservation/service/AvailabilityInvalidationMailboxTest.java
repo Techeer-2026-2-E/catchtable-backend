@@ -38,6 +38,42 @@ class AvailabilityInvalidationMailboxTest {
                 .containsExactly("*");
     }
 
+    // V62: a published row never changes again, so an app that has not read it yet still sees its dates.
+    @Test void publishedRowsAreImmutableAndLaterChangesGetALaterSeq() {
+        dirty(first,"2030-01-01");
+        db.queryForList("SELECT publish_availability_invalidations()");
+        Long published=db.queryForObject("SELECT seq FROM availability_cache_invalidation WHERE store_id=?",Long.class,first);
+        assertThat(published).isNotNull();
+        dirty(first,"2030-01-02");
+        assertThat(db.queryForList("SELECT unnest(affected_scopes) FROM availability_cache_invalidation WHERE seq=?",String.class,published))
+                .containsExactly("2030-01-01");
+        assertThat(db.queryForObject("SELECT count(*) FROM availability_cache_invalidation WHERE store_id=? AND seq IS NULL",Integer.class,first)).isOne();
+        db.queryForList("SELECT publish_availability_invalidations()");
+        assertThat(db.queryForObject("SELECT seq FROM availability_cache_invalidation WHERE store_id=? AND '2030-01-02'=ANY(affected_scopes)",Long.class,first))
+                .isGreaterThan(published);
+    }
+
+    // An open business transaction's row is published only after it commits, with a seq after everything already visible.
+    @Test void uncommittedChangesArePublishedAfterTheyCommit() throws Exception {
+        var written=new java.util.concurrent.CountDownLatch(1);var commit=new java.util.concurrent.CountDownLatch(1);
+        try(var threads=Executors.newSingleThreadExecutor()) {
+            var writer=threads.submit(()->tx.executeWithoutResult(state->{
+                dirty(first,"2030-01-01");
+                written.countDown();
+                try {commit.await(5,TimeUnit.SECONDS);} catch(InterruptedException e){throw new IllegalStateException(e);}
+            }));
+            assertThat(written.await(5,TimeUnit.SECONDS)).isTrue();
+            dirty(second,"2030-01-01");
+            db.queryForList("SELECT publish_availability_invalidations()");
+            Long seen=db.queryForObject("SELECT seq FROM availability_cache_invalidation WHERE store_id=?",Long.class,second);
+            commit.countDown();
+            writer.get(5,TimeUnit.SECONDS);
+            assertThat(db.queryForObject("SELECT seq FROM availability_cache_invalidation WHERE store_id=?",Long.class,first)).isNull();
+            db.queryForList("SELECT publish_availability_invalidations()");
+            assertThat(db.queryForObject("SELECT seq FROM availability_cache_invalidation WHERE store_id=?",Long.class,first)).isGreaterThan(seen);
+        }
+    }
+
     @Test void writersTouchingStoresInOppositeOrderCanFinishIndependently() throws Exception {
         var meet = new CyclicBarrier(2);
         try(var threads=Executors.newFixedThreadPool(2)) {
