@@ -15,6 +15,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -42,6 +43,14 @@ public class NotificationJobSender {
     private final Clock clock;
     private final SseConnectionWriter writer;
     private final NotificationCluster cluster;
+
+    // N2: 알림함에 없는 이벤트(점주 갱신·순번)는 SSE id를 보내지 않아 브라우저의 Last-Event-ID를 덮어쓰지 않는다
+    @Value("${notification.replay.enabled:false}")
+    private boolean replayEnabled;
+
+    public boolean replayEnabled() {
+        return replayEnabled;
+    }
 
     // NOTIFY: 저장해 둔 본문을 그대로 보냄
     public NotificationJobResult sendNotify(NotificationJob job, Runnable checkClaim) {
@@ -73,7 +82,7 @@ public class NotificationJobSender {
                 new CustomerNotificationEvent(ownerId, NotificationType.WAITING_CHANGED, job.getStoreId(),
                         WAITING_CHANGED_MESSAGE),
                 LocalDateTime.now(clock));
-        var outcome = sendToMember(job.getKind(), ownerId, message.eventId(), NotificationType.WAITING_CHANGED.name(), message, checkClaim);
+        var outcome = sendToMember(job.getKind(), ownerId, fanoutId(message), NotificationType.WAITING_CHANGED.name(), message, checkClaim);
         requireDeliveryOutcome(outcome == SseConnectionWriter.Outcome.RETRY);
         return new FanoutResult(1, outcome == SseConnectionWriter.Outcome.SENT ? 1 : 0);
     }
@@ -107,7 +116,7 @@ public class NotificationJobSender {
                             new WaitingPositionPayload(row.waitingId(), position, position - 1,
                                     WaitingStatus.valueOf(row.status()))),
                     now);
-            var outcome = sendToMember(job.getKind(), row.memberId(), message.eventId(),
+            var outcome = sendToMember(job.getKind(), row.memberId(), fanoutId(message),
                     NotificationType.WAITING_POSITION_CHANGED.name(), message, checkClaim);
             if (outcome == SseConnectionWriter.Outcome.SENT) sent++;
             if (outcome == SseConnectionWriter.Outcome.RETRY) retry = true;
@@ -116,13 +125,20 @@ public class NotificationJobSender {
         return new FanoutResult(queue.size(), sent);
     }
 
+    private String fanoutId(NotificationMessage message) {
+        return replayEnabled ? null : message.eventId();
+    }
+
     // 회원의 탭 하나라도 쓰기에 성공해야 해당 회원에게 전송한 것으로 집계한다.
-    private SseConnectionWriter.Outcome sendToMember(NotificationJobKind kind, Long memberId, String eventId,
+    // sseId가 null이면 id: 줄 없이 보낸다
+    private SseConnectionWriter.Outcome sendToMember(NotificationJobKind kind, Long memberId, String sseId,
                                                       String eventName, Object data, Runnable checkClaim) {
         var outcome = SseConnectionWriter.Outcome.CLOSED;
         for (SseEmitter emitter : connections.findAllByMemberId(memberId)) {
             checkClaim.run();
-            var written = writer.send(kind, memberId, emitter, SseEmitter.event().id(eventId).name(eventName).data(data));
+            var event = SseEmitter.event();
+            if (sseId != null) event.id(sseId);
+            var written = writer.send(kind, memberId, emitter, event.name(eventName).data(data));
             if (written == SseConnectionWriter.Outcome.SENT || outcome == SseConnectionWriter.Outcome.CLOSED) {
                 outcome = written;
             }

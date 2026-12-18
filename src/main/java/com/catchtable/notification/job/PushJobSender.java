@@ -103,6 +103,11 @@ public class PushJobSender {
         body.put("type", job.getEventType().name());
         body.put("targetId", job.getTargetId());
         body.put("tag", eventId);
+        if (checks.replayEnabled()) {
+            // N2: 서비스 워커가 수신 확인(N3)에 쓴다. 서비스 워커는 페이지의 로그인 상태를 읽을 수 없다
+            body.put("eventId", eventId);
+            body.put("memberId", job.getMemberId());
+        }
         try {
             return objectMapper.writeValueAsBytes(body);
         } catch (JsonProcessingException e) {

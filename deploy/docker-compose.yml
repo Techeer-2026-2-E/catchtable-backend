@@ -80,6 +80,9 @@ services:
       WAITING_INTAKE_TIME_LIMIT_ENABLED: ${WAITING_INTAKE_TIME_LIMIT_ENABLED:-false}
       WAITING_INTAKE_TIME_LIMIT_MAX_WAIT: ${WAITING_INTAKE_TIME_LIMIT_MAX_WAIT:-60s}
       WAITING_INTAKE_TIME_LIMIT_MAX_RETRY_AFTER: ${WAITING_INTAKE_TIME_LIMIT_MAX_RETRY_AFTER:-10s}
+      # 알림 재전송. 고객 알림 SSE id를 알림함 id로 바꾸고 재연결 때 Last-Event-ID 뒤의 알림을 다시 보낸다
+      # (work-log/2026-12-18-notification-replay.md). 끄면 UUID id, 재전송 없음.
+      NOTIFICATION_REPLAY_ENABLED: ${NOTIFICATION_REPLAY_ENABLED:-false}
       # 예약 가능 조회 캐시. 최대 2초 전 값을 줄 수 있다. Redis가 끊기면 DB로 계산한다. 끄려면 .env에 false.
       AVAILABILITY_CACHE_ENABLED: ${AVAILABILITY_CACHE_ENABLED:-true}
       AVAILABILITY_CACHE_URI: redis://redis:6379/0
