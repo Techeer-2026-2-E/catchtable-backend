@@ -49,7 +49,8 @@ psqlc cth_run -c "COPY (SELECT application_name, state, wait_event_type, wait_ev
     left(regexp_replace(query, '\s+', ' ', 'g'), 160) AS query FROM pg_stat_activity WHERE datname='cth_run' ORDER BY xact_start NULLS LAST)
   TO STDOUT WITH CSV HEADER" > "$out/pg-activity-end.csv" || true
 stuck=$(psqlc cth_run -c "SELECT count(*) FROM waiting_receipt WHERE status IN ('PENDING','PROCESSING')")
-pooled=$(for i in $(seq 1 "$n"); do docker logs cth-app-$i 2>&1 | grep -c "Connection is not available"; done | paste -sd+ - | bc)
+pooled=0 # grep -c는 0건이면 종료 코드 1이라 set -e·pipefail에서 회차가 끝나지 않게 따로 센다
+for i in $(seq 1 "$n"); do c=$(docker logs cth-app-$i 2>&1 | grep -c "Connection is not available" || true); pooled=$((pooled + ${c:-0})); done
 if [ "$stuck" != 0 ] || [ "${pooled:-0}" != 0 ]; then # 접수표가 남았거나 풀이 고갈됐으면 스레드 덤프 3번(3초 간격)
   echo "stuck_receipts=$stuck pool_timeouts=$pooled" >> "$out/meta.txt"
   for k in 1 2 3; do for i in $(seq 1 "$n"); do docker kill -s QUIT cth-app-$i >/dev/null 2>&1; done; sleep 3; done
