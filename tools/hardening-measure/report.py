@@ -46,7 +46,8 @@ COLS = {
                       ('loss_ratio', 'loss_ratio'), ('lost', 'lost'), ('acks', 'acks'), ('lost_while_connected', 'lost_while_connected'),
                       ('recv_p50_ms', 'create_to_receive_ms.p50'), ('recv_p95_ms', 'create_to_receive_ms.p95'), ('recv_p99_ms', 'create_to_receive_ms.p99'),
                       ('notify_results', 'notify_job_results'), ('push_jobs', 'push_jobs'), ('push_results', 'push_job_results'),
-                      ('alimtalk_rows', 'alimtalk_rows'), ('outbox_max_age_s', 'outbox_max_age_s'), ('outbox_max_open', 'outbox_max_open'),
+                      ('alimtalk_rows', 'alimtalk_rows'), ('alimtalk_handed', 'alimtalk_handed'), ('alimtalk_ratio', 'alimtalk_ratio'),
+                      ('outbox_max_age_s', 'outbox_max_age_s'), ('outbox_max_open', 'outbox_max_open'),
                       ('queue_sent', 'queue_sent'))],
 }
 
@@ -61,7 +62,7 @@ KEY = {
                      'recovery_rate_503', 'recovery_p95_ms', 'recovery_p99_ms', 'recovery_max_ms', 'recovery_pg_max_active', 'recovery_hikari_active_max',
                      'recovery_hikari_pending_max', 'recovery_write_non_failure_ratio'],
     'notification': [f'{s}_{k}' for s in ('connected-10', 'connected-100', 'connected-500', 'churn-100', 'offline-100')
-                     for k in ('loss_ratio', 'call_http_p95_ms', 'recv_p95_ms', 'outbox_max_age_s', 'alimtalk_rows', 'push_jobs')],
+                     for k in ('loss_ratio', 'call_http_p95_ms', 'recv_p95_ms', 'outbox_max_age_s', 'alimtalk_ratio', 'push_jobs')],
 }
 
 rows = []
