@@ -12,12 +12,17 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 
@@ -42,6 +47,8 @@ public class NotificationCluster {
     private final SseEmitterRepository connections;
     private final NotificationJobRepository jobs;
     private volatile ScheduledExecutorService heartbeats;
+    private final Set<Long> registering = ConcurrentHashMap.newKeySet();
+    private final AtomicBoolean registerQueued = new AtomicBoolean();
 
     @Autowired
     public NotificationCluster(@Value("${notification.cluster.enabled:false}") boolean enabled,
@@ -143,7 +150,37 @@ public class NotificationCluster {
         return instanceId;
     }
 
-    // 구독이 준비된 직후. 실패해도 다음 갱신(5초 안)에 다시 등록된다
+    // SSE 구독이 준비된 직후. 그 콜백은 SSE 출력 모니터 안에서, 접수를 켜면 가상 요청 스레드에서 돈다.
+    // JDK 21에서 모니터 안의 가상 스레드가 DB 연결을 기다리면 캐리어가 묶여, 연결을 쥔 다른 가상 스레드가
+    // 돌지 못하고 풀이 멈춘다. 그래서 여기서는 표시만 하고 갱신 스레드가 모아 한 문장으로 등록한다
+    public void registerSoon(Long memberId) {
+        if (!enabled || heartbeats == null) return; // 갱신이 없으면 등록할 곳도 없다 (종료 중)
+        registering.add(memberId);
+        if (!registerQueued.compareAndSet(false, true)) return;
+        try {
+            heartbeats.execute(this::flushRegistrations);
+        } catch (RejectedExecutionException stopping) {
+            registerQueued.set(false);
+        }
+    }
+
+    void flushRegistrations() {
+        registerQueued.set(false); // 이 뒤에 표시된 수신자는 다음 실행이 가져간다
+        List<Long> members = new ArrayList<>();
+        for (var it = registering.iterator(); it.hasNext(); ) {
+            Long member = it.next();
+            it.remove();
+            if (!connections.connections(member).isEmpty()) members.add(member); // 그 사이 끊긴 수신자는 건너뛴다
+        }
+        if (members.isEmpty()) return;
+        try {
+            upsert(members.toArray(Long[]::new));
+        } catch (DataAccessException e) {
+            log.warn("알림 연결 등록 실패, 다음 갱신 때 다시 등록 {}명: {}", members.size(), e.toString());
+        }
+    }
+
+    // 실패해도 다음 갱신(5초 안)에 다시 등록된다
     public void register(Long memberId) {
         if (!enabled) return;
         try {
@@ -164,12 +201,7 @@ public class NotificationCluster {
         try {
             tx.executeWithoutResult(status -> {
                 jdbc.queryForObject("select now()", Object.class); // 이 TX의 now()를 연결 목록을 읽기 전에 고정
-                Long[] members = connections.memberIds().toArray(Long[]::new);
-                jdbc.update("""
-                        insert into notification_connection (member_id, instance_id, seen_at)
-                        select m, ?, now() from unnest(?::bigint[]) m
-                        on conflict (member_id, instance_id) do update set seen_at = excluded.seen_at
-                        """, instanceId, members);
+                upsert(connections.memberIds().toArray(Long[]::new));
                 jdbc.update("delete from notification_connection where instance_id = ? and seen_at < now()", instanceId);
                 jdbc.update("delete from notification_connection where seen_at < now() - make_interval(secs => ?)",
                         DELETE_AFTER_SECONDS);
@@ -178,6 +210,14 @@ public class NotificationCluster {
             // 예약 실행이 예외로 멈추지 않게 모두 잡는다
             log.warn("알림 연결 갱신 실패, 다음 주기에 다시 시도: {}", e.toString());
         }
+    }
+
+    private void upsert(Long[] members) {
+        jdbc.update("""
+                insert into notification_connection (member_id, instance_id, seen_at)
+                select m, ?, now() from unnest(?::bigint[]) m
+                on conflict (member_id, instance_id) do update set seen_at = excluded.seen_at
+                """, instanceId, members);
     }
 
     // 작업을 저장한 TX 안에서 호출. 커밋될 때 전달되고 롤백되면 버려진다. 같은 TX의 같은 신호는 하나로 합쳐진다
