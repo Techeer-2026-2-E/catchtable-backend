@@ -68,6 +68,8 @@ final class DispatchFixture {
         for (long member : members) {
             jdbc.update("DELETE FROM waiting_receipt_cancel WHERE member_id=?", member);
             jdbc.update("DELETE FROM waiting_receipt_key WHERE member_id=?", member);
+            jdbc.update("DELETE FROM notification WHERE member_id=?", member);
+            jdbc.update("DELETE FROM notification_job WHERE member_id=?", member);
         }
         jdbc.update("DELETE FROM waiting_receipt WHERE store_id=?", store);
         jdbc.update("DELETE FROM waiting_intake_day WHERE store_id=?", store);

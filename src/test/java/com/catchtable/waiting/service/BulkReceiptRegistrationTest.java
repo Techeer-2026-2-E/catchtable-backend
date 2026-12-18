@@ -68,8 +68,24 @@ class BulkReceiptRegistrationTest {
         return id;
     }
 
+    @Autowired org.springframework.context.ApplicationEventPublisher events;
+
     ReceiptRegistration registration(boolean bulk) {
-        return new ReceiptRegistration(work, stores, waitingRows, waitings, clock, 5000, 1800, bulk);
+        return registration(bulk, false);
+    }
+
+    ReceiptRegistration registration(boolean bulk, boolean notify) {
+        return new ReceiptRegistration(work, stores, waitingRows, waitings, clock, 5000, 1800, bulk, notify, events);
+    }
+
+    // 회원별 번호 발급 알림(알림함, NOTIFY 작업) 건수
+    List<Integer> notices(Lane l) {
+        var result = new ArrayList<Integer>();
+        for (long m : l.members()) {
+            result.add(db.queryForObject("SELECT count(*) FROM notification WHERE member_id=? AND type='WAITING_REGISTERED'", Integer.class, m)
+                    + 10 * db.queryForObject("SELECT count(*) FROM notification_job WHERE member_id=? AND kind='NOTIFY' AND event_type='WAITING_REGISTERED'", Integer.class, m));
+        }
+        return result;
     }
 
     boolean complete(ReceiptRegistration r, Lane l, int limit) {
@@ -112,7 +128,11 @@ class BulkReceiptRegistrationTest {
             db.update("DELETE FROM waiting WHERE store_id=?", store);
             db.update("DELETE FROM store WHERE id=?", store);
         }
-        for (long m : members) db.update("DELETE FROM member WHERE id=?", m);
+        for (long m : members) {
+            db.update("DELETE FROM notification WHERE member_id=?", m);
+            db.update("DELETE FROM notification_job WHERE member_id=?", m);
+            db.update("DELETE FROM member WHERE id=?", m);
+        }
     }
 
     @Test
@@ -120,6 +140,7 @@ class BulkReceiptRegistrationTest {
         var l = lane(3);
         assertThat(complete(defaultBean, l, 3)).isTrue();
         assertThat(numbers(l)).containsExactly(1, 2, 3);
+        assertThat(notices(l)).containsOnly(0); // W1 스위치도 기본 꺼짐
         assertThat(db.queryForObject("SELECT count(*) FROM waiting_event e JOIN waiting w ON w.id=e.waiting_id WHERE w.store_id=?",
                 Integer.class, l.lane().storeId())).isEqualTo(3);
     }
@@ -178,6 +199,59 @@ class BulkReceiptRegistrationTest {
             assertThat(numbers(l)).containsExactly(1, 2, null, null);
             assertThat(db.queryForObject("SELECT count(*) FROM waiting_event e JOIN waiting w ON w.id=e.waiting_id "
                     + "WHERE w.store_id=? AND e.event_type='REGISTERED'", Integer.class, l.lane().storeId())).isEqualTo(2);
+        } finally {
+            db.execute("DROP TRIGGER bulk_test_reject ON waiting");
+            db.execute("DROP FUNCTION bulk_test_reject()");
+        }
+    }
+
+    @Test
+    void eachQueuedReceiptGetsExactlyOneIssuedNoticeInBothWritePaths() throws Exception {
+        var legacy = lane(5);
+        var bulk = lane(5);
+        assertThat(complete(registration(false, true), legacy, 5)).isTrue();
+        assertThat(complete(registration(true, true), bulk, 5)).isTrue();
+        assertThat(notices(legacy)).containsOnly(11);
+        assertThat(notices(bulk)).containsOnly(11);
+        // 본문: 대기표 id와 번호, 알림함 문구
+        var payload = new com.fasterxml.jackson.databind.ObjectMapper().readTree(db.queryForObject(
+                "SELECT payload::text FROM notification_job WHERE member_id=? AND kind='NOTIFY'", String.class, bulk.members().get(2)));
+        assertThat(payload.get("type").asText()).isEqualTo("WAITING_REGISTERED");
+        assertThat(payload.at("/payload/receiptId").asText()).isEqualTo(bulk.receipts().get(2).toString());
+        assertThat(payload.at("/payload/waitNumber").asInt()).isEqualTo(3);
+        assertThat(payload.at("/payload/status").asText()).isEqualTo("REGISTERED");
+        assertThat(payload.get("targetId").asLong()).isEqualTo(registration(false).view(bulk.members().get(2), bulk.receipts().get(2)).waitingId());
+        assertThat(db.queryForObject("SELECT message FROM notification WHERE member_id=?", String.class, bulk.members().get(2)))
+                .isEqualTo("bulk 웨이팅 3번이 발급되었습니다.");
+    }
+
+    @Test
+    void theImmediateSingleClaimAnswers201AndIsNotNotified() {
+        var l = lane(1);
+        var r = registration(false, true);
+        var claim = tx.execute(s -> r.claim(l.lane(), l.receipts().getFirst())).orElseThrow();
+        assertThat(tx.<Boolean>execute(s -> r.complete(claim))).isTrue();
+        assertThat(numbers(l)).containsExactly(1);
+        assertThat(notices(l)).containsOnly(0);
+    }
+
+    @Test
+    void aRolledBackBatchLeavesNoNoticeAndTheFallbackNotifiesOncePerNumber() {
+        var l = lane(4);
+        db.execute("CREATE FUNCTION bulk_test_reject() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                + "IF NEW.member_id=" + l.members().get(2) + " THEN RAISE EXCEPTION 'rejected by test'; END IF; RETURN NEW; END $$");
+        db.execute("CREATE TRIGGER bulk_test_reject BEFORE INSERT ON waiting FOR EACH ROW EXECUTE FUNCTION bulk_test_reject()");
+        try {
+            var bulk = registration(true, true);
+            var claim = tx.execute(s -> bulk.claimPrefix(l.lane(), null, 4)).orElseThrow();
+            assertThatThrownBy(() -> tx.execute(s -> bulk.complete(claim))).isInstanceOf(RuntimeException.class);
+            assertThat(notices(l)).containsOnly(0);
+            assertThat(tx.<Boolean>execute(s -> bulk.completeFirstAndReleaseRemainder(claim))).isTrue();
+            var next = tx.execute(s -> bulk.claimPrefix(l.lane(), null, 4)).orElseThrow();
+            assertThatThrownBy(() -> tx.execute(s -> bulk.complete(next))).isInstanceOf(RuntimeException.class);
+            assertThat(tx.<Boolean>execute(s -> bulk.completeFirstAndReleaseRemainder(next))).isTrue();
+            assertThat(numbers(l)).containsExactly(1, 2, null, null);
+            assertThat(notices(l)).containsExactly(11, 11, 0, 0);
         } finally {
             db.execute("DROP TRIGGER bulk_test_reject ON waiting");
             db.execute("DROP FUNCTION bulk_test_reject()");
