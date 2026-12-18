@@ -19,7 +19,8 @@
 ## 고친 것
 
 - **가져가기 쿼리 분리**(`NotificationJobRepository`): lease가 지난 PROCESSING(`lockExpired*`, `idx_notification_job_lease`)을 먼저, 남은 자리에 PENDING(`lockPending*`, 부분 인덱스)을 가져온다. 순서 조건(같은 회원 NOTIFY, 같은 매장·날짜·앱 fanout)과 앱 간 위치 조건은 SQL 조각을 공유해 그대로 둔다. `FOR UPDATE SKIP LOCKED`, lease, 최대 3회는 그대로다. 새 마이그레이션 없음.
-- **NOTIFY 묶음 처리**(`NotificationJobWorker`, `NotificationJobProcessor.completeAll`): 한 번에 최대 64건을 TX 1번으로 가져오고, 동시에 최대 2건씩 SSE로 쓴 뒤, 결과를 TX 1번에 기록한다(작업 id 순서로 잠금). 연결을 빌리는 횟수가 건당 약 2번에서 64건당 2번으로 준다. 같은 회원 작업은 SQL에서 한 번에 하나만 가져오므로 묶음 안에서 순서가 섞이지 않는다. 재시도(쓰기 기한 초과)·넘기기(N1)·오류는 결과에서 빠지고 기존처럼 처리된다. 느린 연결도 쓰기 기한(500ms)에서 끊기므로 묶음은 lease(30초) 안에 끝나고, 넘으면 기존 `ClaimProgress`가 연장한다.
+- **NOTIFY 묶음 처리**(`NotificationJobWorker`, `NotificationJobProcessor.completeAll`): 결과를 아직 기록하지 않은 NOTIFY를 최대 64건까지 둔다. 레인은 빈 자리만큼 TX 1번으로 가져가 전송 실행기에 넘기고 기다리지 않는다. SSE 쓰기는 기존처럼 동시에 최대 2건이다. 끝난 결과는 큐에 모으고, 쓰기를 끝낸 스레드 하나가 쌓인 결과를 TX 1번에 기록한다(작업 id 순서로 잠금, 기록 중에 끝난 결과는 그 스레드가 이어서 기록). 부하가 몰리면 연결 대기 동안 결과가 쌓여 한 번에 기록되므로, 연결을 빌리는 횟수가 건당 약 2번에서 묶음당 2번 가까이로 준다. 같은 회원 작업은 SQL에서 앞선 작업이 끝나야 가져오므로 순서가 섞이지 않는다. 재시도(쓰기 기한 초과)·넘기기(N1)·오류는 결과에서 빠지고 기존처럼 처리된다.
+  - 처음 커밋(1aee366)은 레인이 묶음 전체의 쓰기가 끝날 때까지 기다렸다. 기존 테스트 `anotherMemberReceivesWhileTheFirstWriteIsPending`이 실패해(한 연결의 쓰기가 멈추면 다른 회원도 멈춤) 지금 방식으로 바꿨다.
 - 바꾸지 않은 것: fanout·push 레인은 한 건씩 그대로다(fanout은 매장·날짜로 합쳐져 건수가 적고, push는 외부 HTTP라 묶음 기록의 이득이 작다). 연결 풀 자체(크기·전용 풀)는 바꾸지 않았다.
 
 ## 개발 확인 수치 (측정 결과가 아님)
@@ -36,10 +37,15 @@
 | 확인한 내용 | 방법 | 결과 |
 | --- | --- | --- |
 | 실행 계획 | 위 `EXPLAIN (ANALYZE, BUFFERS)` | 위와 같음 |
-| 묶음 가져가기·묶음 기록, 재시도 분리 | `NotificationNotifyBatchTest` | (빌드 허용 뒤 실행) |
-| 회원별 순서·최대 3회·lease·SKIP LOCKED·만료 재가져가기 | 기존 `NotificationJobAttemptTest`, `NotificationClusterTest`, 알림 통합 테스트 | (빌드 허용 뒤 실행) |
+| 묶음 가져가기·모아 기록, 재시도 분리 | `NotificationNotifyBatchTest` | 통과 |
+| 한 연결 쓰기가 멈춰도 다른 회원은 받음 | 기존 `NotificationJobRecorderTest.anotherMemberReceivesWhileTheFirstWriteIsPending` | 통과 |
+| 회원별 순서·최대 3회·lease·SKIP LOCKED·만료 재가져가기·앱 간 넘기기 | 기존 `NotificationJobAttemptTest`, `NotificationClusterTest`(테스트용 processor에 `completeAll` TX 추가), 알림 통합 테스트 | 통과 |
+| 알림 테스트 | `./gradlew test --tests 'com.catchtable.notification.*'` (DB `catchtable_test_a`, Redis 56391) | 288건, 실패 0 |
+| 전체 빌드 | `./gradlew build` (같은 환경) | 1회차: 1524건 중 2건 실패(`AvailabilitySnapshotTest`, `LocalFirstInvalidationTest`, 예약 영역, 이번 변경과 무관). 두 테스트만 다시 돌리면 1번 실패·1번 통과로 흔들림. 2회차 전체 빌드: 1524건, 실패 0 |
 
 ## 남은 점
 
-- 실제 처리량은 연결 풀 대기에 여전히 좌우된다. 묶음 2번의 연결 대기마다 최대 64건이 끝나므로, 같은 대기(약 1초)에서도 초당 수십 건 이상이 기대된다. 실제 값은 D의 재측정으로 확인한다.
+- 실제 처리량은 연결 풀 대기에 여전히 좌우된다. 가져가기·기록 연결 대기마다 최대 64건이 끝나므로, 같은 대기(약 1초)에서도 초당 수십 건 이상이 기대된다. 실제 값은 D의 재측정으로 확인한다.
 - 호출(`WAITING_CALLED`)은 전송 중 호출 상태 조회로 연결을 한 번 더 빌린다(이번에 바꾸지 않음).
+- 묶음 기록 TX가 실패하면 그 묶음 작업은 PROCESSING으로 남고 lease(30초) 뒤 다시 보낸다(건별 기록 실패 때와 같은 중복 가능성, 범위만 묶음 크기).
+- 쓰기 2건이 모두 오래 멈추면 이미 가져간 나머지는 쓰기 차례를 기다린다. 기다리는 동안 lease가 지나 다른 곳이 다시 가져가면, 늦게 차례가 온 쪽은 `ClaimProgress` 연장에 실패해 보내지 않는다.
