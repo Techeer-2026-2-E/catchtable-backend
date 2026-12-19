@@ -111,6 +111,29 @@ class NotificationJobRecorderTest {
         assertThat(jobResults()).isEmpty();
     }
 
+    @Test
+    @DisplayName("묶음 고객 알림도 커밋 후 한 번 보내고, 알림함에도 남는다")
+    void batchSendsAfterCommitOnce() throws IOException {
+        var issued = com.catchtable.waiting.dto.WaitingRegisteredPayload.event(memberId, java.util.UUID.randomUUID(),
+                10L, 3, 1L, "매장", java.time.LocalDate.of(2031, 2, 1));
+        transactionTemplate.executeWithoutResult(status -> {
+            publisher.publishEvent(new com.catchtable.notification.dto.CustomerNotificationBatch(List.of(issued)));
+            verifyNoSend();
+        });
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(jobResults()).containsExactly("SENT"));
+        verify(emitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notification WHERE member_id=? AND type='WAITING_REGISTERED'",
+                Integer.class, memberId)).isOne();
+    }
+
+    private void verifyNoSend() {
+        try {
+            verify(emitter, never()).send(any(SseEmitter.SseEventBuilder.class));
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private CustomerNotificationEvent event() {
         return new CustomerNotificationEvent(memberId, NotificationType.RESERVATION_CANCELED, 10L, "예약이 취소되었습니다");
     }

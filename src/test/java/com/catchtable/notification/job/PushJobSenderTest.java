@@ -50,7 +50,7 @@ class PushJobSenderTest {
     private final NotificationJobSender checks = mock(NotificationJobSender.class);
     private final PushSubscriptionRepository subscriptions = mock(PushSubscriptionRepository.class);
     private final WebPushGateway gateway = mock(WebPushGateway.class);
-    private final PushJobSender sender = new PushJobSender(checks, subscriptions, gateway, mapper, CLOCK);
+    private final PushJobSender sender = new PushJobSender(checks, subscriptions, gateway, mapper, CLOCK, mock(NotificationStages.class));
     private final AtomicInteger claimChecks = new AtomicInteger();
     private final Runnable checkClaim = claimChecks::incrementAndGet;
 
@@ -183,6 +183,26 @@ class PushJobSenderTest {
         assertThat(json.get("targetId").asLong()).isEqualTo(10L);
         assertThat(json.get("tag").asText()).isEqualTo(eventId);
         assertThat(topic.getValue()).isEqualTo(eventId.replace("-", "")).hasSize(32);
+    }
+
+    @Test
+    @DisplayName("재전송(N2)을 켜면 본문에 eventId와 memberId를 더한다 (끄면 기존 본문 그대로)")
+    void bodyCarriesEventIdAndMemberWhenReplayIsOn() throws Exception {
+        assertThat(sentBody(false).has("eventId")).isFalse();
+        JsonNode on = sentBody(true);
+        assertThat(on.get("eventId").asText()).isEqualTo(on.get("tag").asText());
+        assertThat(on.get("memberId").asLong()).isEqualTo(MEMBER);
+    }
+
+    private JsonNode sentBody(boolean replay) throws Exception {
+        when(checks.replayEnabled()).thenReturn(replay);
+        org.mockito.Mockito.clearInvocations(gateway);
+        subscriptions("a");
+        answers(Outcome.SENT);
+        sender.send(job(NotificationType.RESERVATION_CHANGED), checkClaim);
+        var body = ArgumentCaptor.forClass(byte[].class);
+        verify(gateway).send(any(), body.capture(), any(), any());
+        return mapper.readTree(new String(body.getValue(), StandardCharsets.UTF_8));
     }
 
     private Duration sentTtl(NotificationJob job) {

@@ -33,6 +33,7 @@ public class PushJobSender {
             NotificationType.WAITING_CALLED, "웨이팅 호출",
             NotificationType.WAITING_CANCELED, "웨이팅 취소",
             NotificationType.WAITING_EXPIRED, "웨이팅 만료",
+            NotificationType.WAITING_REGISTERED, "웨이팅 번호 발급",
             NotificationType.RESERVATION_CHANGED, "예약 변경",
             NotificationType.RESERVATION_CANCELED, "예약 취소");
 
@@ -41,9 +42,13 @@ public class PushJobSender {
     private final WebPushGateway gateway;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final NotificationStages stages;
 
     // 성공 1곳 이상 → SENT, 성공 0·재시도 대상 있음 → DeliveryRetry, 남은 구독 없음 → NO_SUBSCRIPTION, 그 밖 → PUSH_REJECTED
     public NotificationJobResult send(NotificationJob job, Runnable checkClaim) {
+        if (stages.enabled() && stages.isAcked(job)) {
+            return NotificationJobResult.ACKED; // 보류 중 확인이 왔거나, 가져간 뒤 확인이 왔다
+        }
         if (!checks.allowsSetting(job)) {
             return NotificationJobResult.SETTING_DISABLED;
         }
@@ -102,6 +107,14 @@ public class PushJobSender {
         body.put("type", job.getEventType().name());
         body.put("targetId", job.getTargetId());
         body.put("tag", eventId);
+        if (stages.enabled()) {
+            body.put("staged", true); // N3 서버의 푸시는 SSE로 확인되지 않았을 때만 나가므로 서비스 워커가 항상 띄운다
+        }
+        if (checks.replayEnabled()) {
+            // N2: 서비스 워커가 수신 확인(N3)에 쓴다. 서비스 워커는 페이지의 로그인 상태를 읽을 수 없다
+            body.put("eventId", eventId);
+            body.put("memberId", job.getMemberId());
+        }
         try {
             return objectMapper.writeValueAsBytes(body);
         } catch (JsonProcessingException e) {

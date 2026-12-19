@@ -51,7 +51,7 @@ public class MemberNotificationSetting {
     private static boolean allows(NotificationType type, boolean reservationEnabled, boolean waitingEnabled) {
         return switch (type) {
             // 필수 알림
-            case WAITING_CALLED, WAITING_EXPIRED, WAITING_CANCELED, RESERVATION_CANCELED, WAITING_CHANGED -> true;
+            case WAITING_CALLED, WAITING_EXPIRED, WAITING_CANCELED, WAITING_REGISTERED, RESERVATION_CANCELED, WAITING_CHANGED -> true;
             // 선택 알림
             case RESERVATION_CONFIRMED, RESERVATION_CHANGED -> reservationEnabled;
             case WAITING_POSITION_CHANGED -> waitingEnabled;

@@ -7,6 +7,7 @@ public enum NotificationType {
     WAITING_CALLED,
     WAITING_EXPIRED,
     WAITING_CANCELED,
+    WAITING_REGISTERED,  // 대기표(202)로 받은 번호 발급
     WAITING_CHANGED,
     WAITING_POSITION_CHANGED
 }
