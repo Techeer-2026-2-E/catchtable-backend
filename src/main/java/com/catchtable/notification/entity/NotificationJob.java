@@ -60,6 +60,10 @@ public class NotificationJob {
     @Column(columnDefinition = "jsonb", updatable = false)
     private String payload;
 
+    // REFRESH·QUEUE 앱별 작업: 이 앱만 가져간다 (notification.cluster.enabled). 원래 작업은 null
+    @Column(name = "instance_id", length = 64, updatable = false)
+    private String instanceId;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 16)
     private NotificationJobStatus status;
@@ -88,6 +92,10 @@ public class NotificationJob {
 
     @Column(name = "finished_at")
     private OffsetDateTime finishedAt;
+
+    // N1: 가져가기 TX에서 이 회원이 살아 있는 다른 앱에 연결돼 있었는지 (저장하지 않음)
+    @Transient
+    private boolean connectedElsewhere;
 
     private NotificationJob(NotificationJobKind kind, String jobKey, Long memberId, Long storeId,
                             LocalDate waitingDate, NotificationType eventType, Long targetId,
@@ -161,6 +169,10 @@ public class NotificationJob {
         this.attemptCount++;
         this.startedAt = now;
         this.leaseUntil = now.plus(lease);
+    }
+
+    public void markConnectedElsewhere() {
+        this.connectedElsewhere = true;
     }
 
     public boolean isClaimable(OffsetDateTime now) {

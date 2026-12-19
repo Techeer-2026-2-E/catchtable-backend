@@ -53,7 +53,7 @@ class SseSubscriptionHttpTest {
                 assertThat(response.statusCode()).isEqualTo(200);
                 assertThat(response.headers().firstValue("Content-Type")).hasValueSatisfying(value ->
                         assertThat(value).startsWith("text/event-stream"));
-                assertThat(frame(reader)).contains("event:connect", "data:connected");
+                assertThat(frame(reader)).contains("event:connect", "data:connected").doesNotContain("id:"); // 재전송 끔: id 없음
                 assertThat(opened.count()).isEqualTo(before + 1);
                 assertThat(connections.findAllByMemberId(recipient)).hasSize(1);
                 tx.executeWithoutResult(ignored -> events.publishEvent(new CustomerNotificationEvent(recipient, type, store, "알림")));

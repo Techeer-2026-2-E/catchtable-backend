@@ -26,7 +26,7 @@ dev `c62ce9b` 기준이다. Notion은 API·ERD가 11-06, 웨이팅 신청·예�
 | 대기표 매장의 웨이팅 신청 | [웨이팅 신청](https://app.notion.com/p/fbf48d76fa3282e1a946818c8cba1f3d): `X-Member-Id`만 필요, 신규 201·`WAITING` | `Idempotency-Key` 필수(없으면 400), 주로 202와 대기표 본문. 본문 `status`는 대기표 상태, 실제 웨이팅 상태는 `waitingStatus`. 409 `WAITING_RECEIPT_KEY_CONFLICT`, 429 `WAITING_INTAKE_FULL`, 대기표 조회·취소 API 추가 | 위 '웨이팅 대기표 응답과 전환 기준'과 함께 확정 |
 | 웨이팅 신청의 503 | 오류표에 없음 | DB 일시 오류는 기존 매장도 `503 WAITING_RECEIPT_UNCONFIRMED`와 `Retry-After` | 오류표 반영 여부 결정 |
 | 영업시간 밖 신청 | 같은 페이지: 영업시간 검사 미연결 | 409 `WAITING_OUTSIDE_BUSINESS_HOURS` (#267) | 정본 갱신 |
-| 예약 가능 시간 | [예약 가능 시간](https://app.notion.com/p/b2e48d76fa3283e9955581490b50dc86): 재고의 순간값 | 캐시를 켜면 최대 2초 전 값과 503 `AVAILABILITY_BUSY`. 기본 꺼짐 | 켜기 전 신선도 허용 범위 결정 |
+| 예약 가능 시간 | [예약 가능 시간](https://app.notion.com/p/b2e48d76fa3283e9955581490b50dc86): 재고의 순간값 | 캐시를 켜면 최대 2초 전 값과 503 `AVAILABILITY_BUSY`. Redis 장애 중 만료 값 응답(기본 꺼짐)을 켜면 장애 중에만 최대 2초 + 5초. 기본 꺼짐 | 켜기 전 신선도 허용 범위 결정 |
 | 알림함 | [알림 목록 조회](https://app.notion.com/p/91348d76fa328232a106017969bcdb47): 미구현, 계획 경로 `PATCH /{id}/read`·`/read-all` | `GET`(lastId 커서), `GET /unread`, `PATCH /read`(lastId, 204), `DELETE /{id}` (#291) | 경로·응답 확정 후 정본 갱신 |
 | 상태 변경 알림 | [상태 변경 알림](https://app.notion.com/p/3d548d76fa328150ac27dcf66783c63f): 영속 알림함 없음, 중복 표시 방지 | 알림함에 저장. 쓰기를 확정하지 못하면 같은 이벤트 ID로 다시 보낼 수 있음 | 프런트의 이벤트 ID 중복 제거 확인 |
 | 접수 종료 뒤 번호 | [접수 시작·종료](https://app.notion.com/p/3d548d76fa328144bb26c6a2c77c45de): 종료 중 신규 신청 차단 | 신규는 차단. 종료 전에 받은 대기표는 종료 뒤에도 번호를 받음 | 정책 결정 |

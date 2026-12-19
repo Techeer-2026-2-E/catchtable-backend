@@ -32,6 +32,7 @@ public class WaitingBatchWriter {
     private final WaitingReceiptRepository routes;
     private final StoreRepository stores;
     private final WaitingService waitings;
+    private final WaitingIntakeLimit limits;
     private final Clock clock;
     // Two writer threads serve every store. A lock held elsewhere must not keep one forever.
     @Value("${waiting.intake.batch.lock-timeout:5s}") private Duration lockTimeout;
@@ -42,8 +43,12 @@ public class WaitingBatchWriter {
         if (lockTimeout.toMillis() < 1) throw new IllegalArgumentException("waiting.intake.batch.lock-timeout must be at least 1 ms");
     }
 
-    public record Decision(WaitingSubmission.Receipt receipt, ErrorCode error) {
-        static final Decision DIRECT = new Decision(null, null);
+    public record Decision(WaitingSubmission.Receipt receipt, ErrorCode error, BusinessException failure) {
+        static final Decision DIRECT = new Decision(null, null, null);
+
+        Decision(WaitingSubmission.Receipt receipt, ErrorCode error) {
+            this(receipt, error, null);
+        }
 
         static Decision accepted(WaitingReceiptResponse value, boolean created) {
             return new Decision(new WaitingSubmission.Receipt(value, created), null);
@@ -53,7 +58,14 @@ public class WaitingBatchWriter {
             return new Decision(null, error);
         }
 
+        static Decision rejected(BusinessException failure) {
+            return new Decision(null, failure.getErrorCode(), failure);
+        }
+
         Optional<WaitingSubmission> resolve() {
+            if (failure != null) {
+                throw failure;
+            }
             if (error != null) {
                 throw new BusinessException(error);
             }
@@ -151,8 +163,10 @@ public class WaitingBatchWriter {
                 decisions.add(Decision.rejected(ErrorCode.MEMBER_NOT_FOUND));
             } else {
                 var allocation = day.orElseThrow();
-                if (issued.size() == allocation.room()) {
-                    decisions.add(Decision.rejected(ErrorCode.WAITING_INTAKE_FULL));
+                // The time bound can fall below the current backlog, so room may be negative.
+                if (issued.size() >= allocation.room()) {
+                    boolean capacityFull = issued.size() >= allocation.capacityRoom();
+                    decisions.add(Decision.rejected(limits.rejection(storeId, hint, () -> capacityFull)));
                     continue;
                 }
                 long sequence = allocation.lastSequence() + issued.size() + 1;

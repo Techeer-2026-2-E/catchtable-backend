@@ -43,7 +43,8 @@ class NotificationRequiredFirstTest {
     private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
     private final SseConnectionWriter writer = new SseConnectionWriter(emitterRepository, Duration.ofSeconds(1), 4);
     private final NotificationJobSender sender = new NotificationJobSender(
-            emitterRepository, settingService, mock(NotificationJobTargetQuery.class), mapper, Clock.systemUTC(), writer);
+            emitterRepository, settingService, mock(NotificationJobTargetQuery.class), mapper, Clock.systemUTC(), writer,
+            mock(com.catchtable.notification.job.NotificationCluster.class));
 
     @AfterEach
     void closeWriter() {

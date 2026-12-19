@@ -924,6 +924,391 @@
           "sort": "desc"
         }
       }
+    },
+    {
+      "id": 20,
+      "type": "row",
+      "title": "Notification",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 49,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Oldest Unprocessed Job Age",
+      "description": "가장 오래 기다린 미처리(PENDING·PROCESSING) 알림 작업이 생성된 뒤 지난 시간입니다. 레인(notify·fanout·push)별. DB를 5초마다 세므로 최대 5초 늦게 줄어듭니다. 앱이 여러 대여도 같은 DB 값이라 max로 봅니다.",
+      "gridPos": {
+        "x": 0,
+        "y": 50,
+        "w": 8,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "catchtable-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (lane) (notification_job_oldest_age_seconds{job=\"catchtable-backend\"})",
+          "legendFormat": "{{lane}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Open Jobs by Lane/Status",
+      "description": "아직 끝나지 않은 알림 작업 건수입니다. 계속 늘면 전송이 밀리는 것입니다. 5초마다 DB에서 센 값입니다.",
+      "gridPos": {
+        "x": 8,
+        "y": 50,
+        "w": 8,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "catchtable-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (lane, status) (notification_job_open{job=\"catchtable-backend\"})",
+          "legendFormat": "{{lane}} {{status}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Job Results",
+      "description": "끝난 알림 작업의 초당 건수를 결과별로 나눕니다. SENT는 연결에 쓰기 성공, NO_CONNECTION은 보낼 연결 없음, ATTEMPTS_EXCEEDED는 재시도 상한 초과입니다.",
+      "gridPos": {
+        "x": 16,
+        "y": 50,
+        "w": 8,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "catchtable-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (lane, result) (rate(notification_job_results_total{job=\"catchtable-backend\"}[$__rate_interval]))",
+          "legendFormat": "{{lane}} {{result}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Job Create→Sent Latency p95/p99",
+      "description": "알림 작업이 저장(업무 커밋)된 뒤 전송을 마칠 때까지 걸린 시간입니다. 결과가 SENT인 작업만 셉니다.",
+      "gridPos": {
+        "x": 0,
+        "y": 57,
+        "w": 8,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "catchtable-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, lane) (rate(notification_job_delivery_seconds_bucket{job=\"catchtable-backend\"}[$__rate_interval])))",
+          "legendFormat": "p95 {{lane}}",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.99, sum by (le, lane) (rate(notification_job_delivery_seconds_bucket{job=\"catchtable-backend\"}[$__rate_interval])))",
+          "legendFormat": "p99 {{lane}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 25,
+      "type": "timeseries",
+      "title": "SSE Connections Opened",
+      "description": "새로 열린 SSE 구독 연결의 초당 수입니다(notification.sse.connections.ready). 현재 연결 수가 아니라 열린 횟수입니다.",
+      "gridPos": {
+        "x": 8,
+        "y": 57,
+        "w": 8,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "catchtable-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(notification_sse_connections_ready_total{job=\"catchtable-backend\"}[$__rate_interval]))",
+          "legendFormat": "연결 열림",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "Notification Replay",
+      "description": "재연결한 구독이 Last-Event-ID로 놓친 고객 알림을 다시 받은 초당 요청 수와 이벤트 수입니다(notification.replay.enabled=true일 때만).",
+      "gridPos": {
+        "x": 16,
+        "y": 57,
+        "w": 8,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "catchtable-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(notification_replay_requests_total{job=\"catchtable-backend\"}[$__rate_interval]))",
+          "legendFormat": "재전송 요청",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(notification_replay_events_total{job=\"catchtable-backend\"}[$__rate_interval]))",
+          "legendFormat": "재전송 이벤트",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "Staged Delivery",
+      "description": "단계적 전달(notification.staged.enabled=true): 고객이 SSE·푸시로 확인한 초당 수와, 확인이 없어 웹 푸시·알림톡으로 넘어간 초당 수입니다.",
+      "gridPos": {
+        "x": 0,
+        "y": 64,
+        "w": 8,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "catchtable-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (channel) (rate(notification_acks_total{job=\"catchtable-backend\"}[$__rate_interval]))",
+          "legendFormat": "확인 {{channel}}",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (to) (rate(notification_staged_escalations_total{job=\"catchtable-backend\"}[$__rate_interval]))",
+          "legendFormat": "넘어감 {{to}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 28,
+      "type": "timeseries",
+      "title": "Ack Latency p95/p99",
+      "description": "고객 알림이 만들어진 뒤 첫 수신 확인까지 걸린 시간입니다(경로별).",
+      "gridPos": {
+        "x": 8,
+        "y": 64,
+        "w": 8,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "catchtable-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, channel) (rate(notification_ack_latency_seconds_bucket{job=\"catchtable-backend\"}[$__rate_interval])))",
+          "legendFormat": "p95 {{channel}}",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.99, sum by (le, channel) (rate(notification_ack_latency_seconds_bucket{job=\"catchtable-backend\"}[$__rate_interval])))",
+          "legendFormat": "p99 {{channel}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
     }
   ]
 }

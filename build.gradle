@@ -29,7 +29,7 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
     implementation 'org.flywaydb:flyway-core'
     implementation 'org.flywaydb:flyway-database-postgresql'
-    runtimeOnly 'org.postgresql:postgresql'
+    implementation 'org.postgresql:postgresql' // 알림 LISTEN/NOTIFY(PGConnection)
 
     // --- 공공데이터 CSV 적재 ---
     implementation 'org.apache.commons:commons-csv:1.11.0'

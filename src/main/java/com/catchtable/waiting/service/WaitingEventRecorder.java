@@ -13,7 +13,9 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 @Service
@@ -27,6 +29,20 @@ public class WaitingEventRecorder {
         var ref = reference(w, incident);
         events.append(ref, type, at, "WAITING", w.getId().toString(), details(w, actorId, before));
         return ref;
+    }
+
+    // Batch form of record(w, "REGISTERED", "registered", at, member, null) for newly inserted rows.
+    public List<WaitingEventReference> registered(List<Waiting> rows, OffsetDateTime at) {
+        var refs = new ArrayList<WaitingEventReference>(rows.size());
+        var entries = new ArrayList<WaitingEventRepository.Entry>(rows.size());
+        for (var w : rows) {
+            var ref = reference(w, "registered");
+            refs.add(ref);
+            entries.add(new WaitingEventRepository.Entry(ref, "REGISTERED", at, "WAITING", w.getId().toString(),
+                    details(w, w.getMember().getId(), null)));
+        }
+        events.appendBatch(entries);
+        return refs;
     }
 
     public WaitingEventReference ended(WaitingEndHistory history, WaitingEventSnapshot before) {

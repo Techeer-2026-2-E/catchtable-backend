@@ -18,6 +18,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Redis schedules lanes. Only the PostgreSQL ledger can select a receipt or authorize registration. */
 @Service
@@ -37,6 +38,10 @@ public class WaitingDispatch {
     private final boolean enabled,immediate;
     private final int quantum;
     private final long scanNanos;
+    // Not synchronized: HTTP requests call this on virtual threads, and the scan below waits for a pool
+    // connection. On JDK 21 a virtual thread parked or blocked inside a monitor pins its carrier, so the
+    // threads that hold connections could not resume and the pool deadlocked.
+    private final ReentrantLock reconciling=new ReentrantLock();
     private UUID reconciled;
     private long nextScan;
 
@@ -55,13 +60,18 @@ public class WaitingDispatch {
         s.commands().eval(OFFER, ScriptOutputType.INTEGER,new String[]{READY,ORDER},lane.key());
     }
 
-    private synchronized void reconcile(RedisEndpoint.Session session) {
-        long now=System.nanoTime();
-        if(session.generation().equals(reconciled) && now<nextScan) return;
-        // Re-publish every unfinished lane on a fresh master/connection before taking hints from it.
-        for(var lane:ledger.lanes()) offer(session,lane);
-        reconciled=session.generation();
-        nextScan=now+scanNanos;
+    private void reconcile(RedisEndpoint.Session session) {
+        reconciling.lock();
+        try {
+            long now=System.nanoTime();
+            if(session.generation().equals(reconciled) && now<nextScan) return;
+            // Re-publish every unfinished lane on a fresh master/connection before taking hints from it.
+            for(var lane:ledger.lanes()) offer(session,lane);
+            reconciled=session.generation();
+            nextScan=now+scanNanos;
+        } finally {
+            reconciling.unlock();
+        }
     }
 
     public WaitingReceiptResponse afterCommit(long member,WaitingSubmission.Receipt accepted) {
@@ -77,7 +87,10 @@ public class WaitingDispatch {
                 meters.counter("waiting.dispatch.redis.unavailable").increment();
             }
             var head=registration.claim(lane,r.receiptId());
-            if(head.isPresent()) registration.complete(head.get());
+            boolean issuedHere=head.isPresent() && registration.complete(head.get());
+            // With issued notices on, a number the worker issued first is announced by WAITING_REGISTERED,
+            // so answer 202 rather than a 201 that the contract promises is never notified.
+            if(!issuedHere && registration.notifiesQueued()) return r;
             return registration.view(member,r.receiptId());
         } catch(RuntimeException failure) {
             // The caller already owns a committed ticket; independent reconciliation will retry delivery.
