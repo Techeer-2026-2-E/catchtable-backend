@@ -39,6 +39,10 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+
 @SpringBootTest(properties = "reservation.refund-outbox.scheduling-enabled=false")
 @AutoConfigureMockMvc
 @Import({FakeTossPaymentsClient.Config.class, ReconcileTestClock.Config.class})
@@ -189,11 +193,13 @@ class UnconfirmedRefundOutboxTest {
         assertThat(state()).isEqualTo("EXPIRED");
     }
 
-    @Test void anUncommittedPgDispatchFailureIsRetriedFromTheDurableOutbox() throws Exception {
+    @ExtendWith(OutputCaptureExtension.class)
+    @Test void anUncommittedPgDispatchFailureIsRetriedFromTheDurableOutbox(CapturedOutput output) throws Exception {
         enqueue("retry-dispatch").andExpect(status().isAccepted());
         doThrow(new IllegalStateException("local dispatch interruption")).when(common)
                 .refund(eq(customerId),eq(paymentId),eq("retry-dispatch"),anyString(),any(),anyLong());
         poll();
+        assertThat(output).contains("환불 요청 중 오류");
         assertThat(outboxStatus()).isEqualTo("PENDING");
         assertThat(frozen()).isTrue();
         assertThat(count("payment_refund")).isZero();
