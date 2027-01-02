@@ -11,12 +11,14 @@ import com.catchtable.reservation.repository.ReservationRepository;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class ReservationRefundOutboxDispatcher {
     private final ReservationRefundOutboxRepository outbox;
     private final ReservationRefundRequestRepository requests;
@@ -49,6 +51,8 @@ public class ReservationRefundOutboxDispatcher {
                         request.getPolicyRefundLimit(),refunds.findByPaymentIdAndIdempotencyKey(payment.getId(),request.getIdempotencyKey()).isPresent());
             });
         } catch (RuntimeException exception) {
+            log.warn("환불 요청 준비 실패 requestId={} attempt={}",
+                    delivery.requestId(), delivery.attempt(), exception);
             outbox.retry(delivery,now()); return;
         }
         if (attempt==null) { outbox.delivered(delivery,now()); return; }
@@ -58,6 +62,8 @@ public class ReservationRefundOutboxDispatcher {
             else common.refund(attempt.memberId(),attempt.paymentId(),attempt.key(),attempt.reason(),attempt.amount(),attempt.limit());
         } catch (RuntimeException exception) {
             // 외부 결과를 추정하지 않고 아래의 영속 기록으로 인계 여부를 판단한다.
+            log.warn("환불 요청 중 오류 requestId={} attempt={}",
+                    delivery.requestId(), delivery.attempt(), exception);
         }
         try {
             boolean recorded=Boolean.TRUE.equals(transactions.execute(tx-> {
@@ -68,6 +74,8 @@ public class ReservationRefundOutboxDispatcher {
             // DELIVERED는 PG 결과 확정과 다르다. REQUESTED/UNKNOWN의 복구는 공통 재확인 대상에 남는다.
             if (recorded) outbox.delivered(delivery,now()); else outbox.retry(delivery,now());
         } catch (RuntimeException exception) {
+            log.warn("환불 결과 반영 실패 requestId={} attempt={}",
+                    delivery.requestId(), delivery.attempt(), exception);
             outbox.retry(delivery,now());
         }
     }
